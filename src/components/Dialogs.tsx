@@ -248,7 +248,8 @@ export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: 
       <div className="modal-body">
         <p className="hint">
           Linking is optional. With it, AliasSweep shows which aliases are on or off and can turn an alias off,
-          which stops mail to it for good. Both simplelogin.io and self-hosted servers work.
+          which stops mail to it for good. Both simplelogin.io and self-hosted servers work. SimpleLogin limits
+          how fast the list can be read, so allow about a minute per 1,000 aliases.
         </p>
         {instances.length > 0 && (
           <ul className="instances">

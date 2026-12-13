@@ -79,6 +79,13 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.busy_timeout(std::time::Duration::from_secs(15))?;
     conn.execute_batch(SCHEMA)?;
+    // Added after 0.1.0: when each SimpleLogin alias was last seen in a refresh.
+    let has_seen_at = conn
+        .prepare("SELECT 1 FROM pragma_table_info('sl_aliases') WHERE name='seen_at'")?
+        .exists([])?;
+    if !has_seen_at {
+        conn.execute_batch("ALTER TABLE sl_aliases ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0")?;
+    }
     Ok(conn)
 }
 

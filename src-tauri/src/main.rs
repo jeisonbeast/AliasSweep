@@ -248,10 +248,10 @@ async fn sl_sync(app: AppHandle, state: State<'_, AppState>, instance_id: i64) -
     run(move || {
         let mut conn = db::open(&path)?;
         let key = sl_key(instance_id)?;
-        simplelogin::sync_aliases(&mut conn, instance_id, &key, &|done| {
+        simplelogin::sync_aliases(&mut conn, instance_id, &key, &|done, total| {
             let _ = app.emit(
                 "progress",
-                Progress { account_id: 0, phase: "aliases".into(), folder: String::new(), done, total: 0 },
+                Progress { account_id: 0, phase: "aliases".into(), folder: String::new(), done, total },
             );
         })
     })

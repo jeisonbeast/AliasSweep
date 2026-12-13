@@ -6,6 +6,7 @@ use crate::unsubscribe::http_agent;
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
+use std::time::Duration;
 
 #[derive(Deserialize)]
 struct AliasPage {
@@ -78,35 +79,63 @@ pub fn check_key(base_url: &str, api_key: &str) -> Result<String> {
     Ok(v.get("email").and_then(|e| e.as_str()).unwrap_or("").to_string())
 }
 
-/// Downloads the full alias list (20 per page). Returns how many were found.
-pub fn sync_aliases(conn: &mut Connection, instance_id: i64, api_key: &str, step: &dyn Fn(u64)) -> Result<u64> {
+/// SimpleLogin allows 50 alias-list requests a minute per account, 20 aliases
+/// each, so a large account takes a few minutes. Stay just under that limit.
+const PAGE_PAUSE: Duration = Duration::from_millis(1300);
+const MAX_WAITS: u32 = 8;
+
+/// GET that waits and tries again when the server says "too many requests".
+fn get_json<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &str, api_key: &str) -> Result<T> {
+    let mut waits = 0;
+    loop {
+        match agent.get(url).header("Authentication", api_key).call() {
+            Ok(mut res) => return Ok(res.body_mut().read_json()?),
+            Err(ureq::Error::StatusCode(429)) if waits < MAX_WAITS => {
+                waits += 1;
+                std::thread::sleep(Duration::from_secs(10 + 5 * waits as u64));
+            }
+            Err(e) => return Err(api_error(e)),
+        }
+    }
+}
+
+/// Downloads the full alias list, page by page, saving as it goes so an
+/// interrupted run keeps what it already read. `step` gets (read so far, total).
+/// Returns how many aliases were found.
+pub fn sync_aliases(conn: &mut Connection, instance_id: i64, api_key: &str, step: &dyn Fn(u64, u64)) -> Result<u64> {
     let base_url: String = conn.query_row("SELECT base_url FROM sl_instances WHERE id=?", [instance_id], |r| r.get(0))?;
     let agent = http_agent()?;
-    let mut all = Vec::new();
+    let total = get_json::<serde_json::Value>(&agent, &format!("{base_url}/api/stats"), api_key)
+        .ok()
+        .and_then(|v| v.get("nb_alias").and_then(|n| n.as_u64()))
+        .unwrap_or(0);
+    step(0, total);
+
+    // Rows from this run carry the new stamp; anything older is gone from SimpleLogin.
+    let stamp = crate::now();
+    let mut found = 0u64;
     for page in 0.. {
-        let res: AliasPage = agent
-            .get(&format!("{base_url}/api/v2/aliases?page_id={page}"))
-            .header("Authentication", api_key)
-            .call()
-            .map_err(api_error)?
-            .body_mut().read_json()?;
+        if page > 0 {
+            std::thread::sleep(PAGE_PAUSE);
+        }
+        let res: AliasPage = get_json(&agent, &format!("{base_url}/api/v2/aliases?page_id={page}"), api_key)?;
         if res.aliases.is_empty() {
             break;
         }
-        all.extend(res.aliases);
-        step(all.len() as u64);
+        let tx = conn.transaction()?;
+        for a in &res.aliases {
+            tx.execute(
+                "INSERT OR REPLACE INTO sl_aliases (instance_id, alias_id, email, enabled, note, seen_at) VALUES (?,?,?,?,?,?)",
+                params![instance_id, a.id, a.email.to_lowercase(), a.enabled, a.note, stamp],
+            )?;
+        }
+        tx.commit()?;
+        found += res.aliases.len() as u64;
+        step(found, total.max(found));
     }
-    let tx = conn.transaction()?;
-    tx.execute("DELETE FROM sl_aliases WHERE instance_id=?", [instance_id])?;
-    for a in &all {
-        tx.execute(
-            "INSERT OR REPLACE INTO sl_aliases (instance_id, alias_id, email, enabled, note) VALUES (?,?,?,?,?)",
-            params![instance_id, a.id, a.email.to_lowercase(), a.enabled, a.note],
-        )?;
-    }
-    tx.execute("UPDATE sl_instances SET last_sync=? WHERE id=?", params![crate::now(), instance_id])?;
-    tx.commit()?;
-    Ok(all.len() as u64)
+    conn.execute("DELETE FROM sl_aliases WHERE instance_id=? AND seen_at<?", params![instance_id, stamp])?;
+    conn.execute("UPDATE sl_instances SET last_sync=? WHERE id=?", params![crate::now(), instance_id])?;
+    Ok(found)
 }
 
 /// Turns an alias on or off at SimpleLogin. Returns the state it ended in.
@@ -129,19 +158,19 @@ pub fn set_alias_enabled(
     let key = key_for(instance_id)?;
     let agent = http_agent()?;
     // The API only offers "toggle", so read the current state first.
-    let current: ApiAlias = agent
-        .get(&format!("{base_url}/api/aliases/{alias_id}"))
-        .header("Authentication", &key)
-        .call()
-        .map_err(api_error)?
-        .body_mut().read_json()?;
+    let current: ApiAlias = get_json(&agent, &format!("{base_url}/api/aliases/{alias_id}"), &key)?;
     let mut state = current.enabled;
     if state != enabled {
         let t: Toggled = agent
             .post(&format!("{base_url}/api/aliases/{alias_id}/toggle"))
             .header("Authentication", &key)
             .send_empty()
-            .map_err(api_error)?
+            .map_err(|e| match e {
+                ureq::Error::StatusCode(429) => {
+                    anyhow!("SimpleLogin allows about 100 alias switches an hour. Try again a little later.")
+                }
+                other => api_error(other),
+            })?
             .body_mut()
             .read_json()?;
         state = t.enabled;

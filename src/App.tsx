@@ -122,7 +122,7 @@ export default function App() {
     });
 
   const refreshAliases = async (id: number) => {
-    setBusy("Reading aliases from SimpleLogin");
+    setBusy("Reading aliases from SimpleLogin, about 1,000 a minute");
     try {
       const count = await api.slSync(id);
       notify(`Found ${plural(count, "alias", "aliases")}.`);
