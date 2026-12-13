@@ -17,6 +17,9 @@ const FETCH_CHUNK: usize = 250;
 pub struct SyncSummary {
     pub added: u64,
     pub removed: u64,
+    /// Folders the server listed but then refused to open. They are left out
+    /// and the rest of the mailbox is still scanned.
+    pub skipped: Vec<String>,
 }
 
 fn special_use(name: &str, attrs: &[NameAttribute]) -> Option<&'static str> {
@@ -63,7 +66,12 @@ fn refresh_folders<T: Read + Write>(s: &mut Session<T>, conn: &Connection, accou
     let names = s.list(Some(""), Some("*"))?;
     let mut seen = Vec::new();
     for n in names.iter() {
-        if n.attributes().iter().any(|a| matches!(a, NameAttribute::NoSelect)) {
+        let unusable = n.attributes().iter().any(|a| match a {
+            NameAttribute::NoSelect => true,
+            NameAttribute::Custom(c) => c.eq_ignore_ascii_case("\\NonExistent") || c.eq_ignore_ascii_case("\\Noselect"),
+            _ => false,
+        });
+        if unusable {
             continue;
         }
         let name = n.name().to_string();
@@ -175,7 +183,16 @@ fn run<T: Read + Write>(
         v
     };
     for (id, name, validity) in folders {
-        sync_folder(s, conn, acc, id, &name, validity, progress, &mut summary)?;
+        match sync_folder(s, conn, acc, id, &name, validity, progress, &mut summary) {
+            Ok(()) => {}
+            // The server answered "no" for this one folder (it was removed, or is
+            // only a container for other folders). Skip it and carry on.
+            Err(e) if matches!(e.downcast_ref::<imap::Error>(), Some(imap::Error::No(_))) => {
+                conn.execute("DELETE FROM messages WHERE folder_id=?", [id])?;
+                summary.skipped.push(name);
+            }
+            Err(e) => return Err(e.context(format!("While scanning the folder \"{name}\""))),
+        }
     }
     conn.execute("UPDATE accounts SET last_sync=? WHERE id=?", params![crate::now(), acc.id])?;
     let _ = s.logout();

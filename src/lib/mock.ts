@@ -135,7 +135,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       enabled: i < 3, messages: i < 3 ? 1200 - i * 400 : 0,
     })),
   set_folder_enabled: async () => undefined,
-  sync_account: async () => { await wait(900); return { added: 0, removed: 0 }; },
+  sync_account: async () => { await wait(900); return { added: 0, removed: 0, skipped: [] }; },
   stats: async (): Promise<Stats> => ({
     messages: sum(pairs),
     services: new Set(pairs.map((p) => p.domain)).size,

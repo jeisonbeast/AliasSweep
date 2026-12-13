@@ -135,12 +135,18 @@ export default function App() {
   const sync = (list: Account[]) =>
     work("Checking for new mail", async () => {
       let added = 0;
+      const skipped: string[] = [];
       for (const a of list) {
         setBusy(`Scanning ${a.name}`);
-        added += (await api.syncAccount(a.id)).added;
+        const result = await api.syncAccount(a.id);
+        added += result.added;
+        skipped.push(...result.skipped);
       }
       await loadSetup();
-      notify(added ? `Found ${plural(added, "new email")}.` : "You're up to date.");
+      const found = added ? `Found ${plural(added, "new email")}.` : "You're up to date.";
+      notify(skipped.length
+        ? `${found} Left out ${plural(skipped.length, "folder")} the mail server wouldn't open: ${skipped.join(", ")}.`
+        : found);
     });
 
   const runDelete = (targets: Target[]) =>

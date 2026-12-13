@@ -122,7 +122,7 @@ pub fn delete(
                 done += n as u64;
                 progress(Progress { account_id: acc_id, phase: "delete".into(), folder: folder.clone(), done, total });
             }));
-            result?;
+            result.map_err(|e| e.context(format!("While moving mail out of the folder \"{folder}\"")))?;
             let tx = conn.transaction()?;
             for r in &rows {
                 tx.execute("DELETE FROM messages WHERE id=?", [r.id])?;

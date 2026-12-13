@@ -29,10 +29,12 @@ fn sync_group_and_delete() {
         last_sync: None,
     };
     acc.id = db::save_account(&conn, &acc).unwrap();
-    assert_eq!(sync::test_connection(&acc, "pw").unwrap(), 3);
+    assert_eq!(sync::test_connection(&acc, "pw").unwrap(), 4);
 
     let summary = sync::sync_account(&mut conn, &acc, "pw", &|_| {}).unwrap();
     assert_eq!(summary.added, 65, "INBOX (60) + Archive (5); Trash is skipped");
+    // A folder the server lists but won't open is skipped, not fatal.
+    assert_eq!(summary.skipped, vec!["Ghost".to_string()]);
 
     let services = db::list_services(&conn, None, "").unwrap();
     assert_eq!(services.len(), 2);

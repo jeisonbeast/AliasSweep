@@ -59,8 +59,13 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send('* LIST (\\HasNoChildren) "/" "INBOX"\r\n')
                 self.send('* LIST (\\HasNoChildren \\Trash) "/" "Trash"\r\n')
                 self.send('* LIST (\\HasNoChildren \\Archive) "/" "Archive"\r\n')
+                # Listed, but the server refuses to open it (seen with some bridges).
+                self.send('* LIST (\\HasNoChildren) "/" "Ghost"\r\n')
             elif cmd.startswith("SELECT"):
                 box = rest.split(" ", 1)[1].strip('"')
+                if box not in BOXES:
+                    self.send(f"{tag} NO no such mailbox\r\n")
+                    continue
                 self.send(f"* {len(BOXES[box])} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 7] ok\r\n")
             elif cmd.startswith("UID SEARCH"):
                 self.send("* SEARCH " + " ".join(map(str, sorted(BOXES[box]))) + "\r\n")

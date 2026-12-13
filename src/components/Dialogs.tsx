@@ -297,7 +297,7 @@ export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: 
         </div>
         <div className="grid2">
           <Field label="Name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="Server address (change it for a self-hosted server)">
+          <Field label="Server address">
             <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} spellCheck={false} />
           </Field>
           <label className="field span2">
@@ -305,7 +305,7 @@ export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: 
             <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />
           </label>
         </div>
-        <p className="hint">{SERVICES[kind].pace}</p>
+        <p className="hint">Running your own server? Put its address in place of the default. {SERVICES[kind].pace}</p>
         {error && <p className="error" role="alert">{error}</p>}
       </div>
       <footer className="modal-foot">
