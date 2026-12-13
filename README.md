@@ -38,6 +38,9 @@ It runs on your own computer. macOS, Windows and Linux.
   brand on it shows separately.
 - **Keeps a tally.** The sidebar counts the emails you have thrown away and the
   unsubscribes you have sent, with a rough estimate of the time that saved you.
+- **Or skips unsubscribing altogether.** When an alias belongs to a linked
+  SimpleLogin or addy.io account, "Turn off alias" appears next to Unsubscribe:
+  on one alias, on every alias a service uses, or on everything you ticked.
 - **Moves mail to Trash**, not into the void. If you delete something by
   mistake it is still in your Trash folder.
 - **Knows SimpleLogin and addy.io (AnonAddy)**, the hosted services and servers

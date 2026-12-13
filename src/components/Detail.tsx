@@ -13,6 +13,7 @@ export interface Actions {
   onDelete: (targets: Target[], label: string, emails: number) => void;
   onDeleteMessage: (id: number) => void;
   onToggleAlias: (alias: string, enable: boolean) => void;
+  onAliasesOff: (targets: Target[], label: string, aliases: number) => void;
   onBlockSender: (pair: Pair, block: boolean) => void;
 }
 
@@ -29,6 +30,7 @@ export function ServiceDetailView(p: ServiceProps) {
   const canUnsub = d.aliases.some((a) => a.canUnsubscribe);
   const whole: Target[] = [{ domain: d.domain }];
   const after = d.aliases.reduce((t, a) => t + a.mailAfterUnsubscribe, 0);
+  const aliasesOn = d.aliases.filter((a) => a.slEnabled === true).length;
   const splitDomain = d.isSplit ? d.domain.slice(d.domain.lastIndexOf("@") + 1) : d.domain;
 
   return (
@@ -45,6 +47,13 @@ export function ServiceDetailView(p: ServiceProps) {
             onClick={() => p.onUnsubscribe(whole, d.name, d.aliases.length)}>
             {d.aliases.length > 1 ? "Unsubscribe all" : "Unsubscribe"}
           </button>
+          {aliasesOn > 0 && (
+            <button className="btn" disabled={p.disabled}
+              title="Switch the alias off at your alias service instead of unsubscribing. It then receives nothing."
+              onClick={() => p.onAliasesOff(whole, d.name, aliasesOn)}>
+              {aliasesOn > 1 ? `Turn off ${aliasesOn} aliases` : "Turn off alias"}
+            </button>
+          )}
           <button className="btn btn-danger" disabled={p.disabled} onClick={() => p.onDelete(whole, d.name, d.messages)}>
             Move to Trash
           </button>
@@ -116,6 +125,7 @@ export function AliasDetailView(p: AliasProps) {
           <p>
             {plural(d.messages, "email")} from {plural(d.services.length, "service")}
             {d.slNote ? `, noted "${d.slNote}"` : ""}
+            {d.slEnabled === false && <span className="tag tag-off tag-inline">Alias off</span>}
           </p>
         </div>
         <div className="detail-actions">
@@ -123,21 +133,18 @@ export function AliasDetailView(p: AliasProps) {
             onClick={() => p.onUnsubscribe(whole, d.alias, d.services.length)}>
             {d.services.length > 1 ? "Unsubscribe all" : "Unsubscribe"}
           </button>
+          {d.slEnabled !== null && (
+            <button className="btn" disabled={p.disabled}
+              title="Switches the alias at your alias service. An alias that is off receives nothing."
+              onClick={() => (d.slEnabled ? p.onAliasesOff(whole, d.alias, 1) : p.onToggleAlias(d.alias, true))}>
+              {d.slEnabled ? "Turn off alias" : "Turn alias back on"}
+            </button>
+          )}
           <button className="btn btn-danger" disabled={p.disabled} onClick={() => p.onDelete(whole, d.alias, d.messages)}>
             Move to Trash
           </button>
         </div>
       </header>
-
-      <div className="organise">
-        {d.slEnabled !== null && (
-          <button className={`pill ${d.slEnabled ? "" : "is-on"}`} disabled={p.disabled}
-            title="Switches the alias at your alias service. An alias that is off receives nothing."
-            onClick={() => p.onToggleAlias(d.alias, !d.slEnabled)}>
-            {d.slEnabled ? "Turn off alias" : "Alias is off. Turn on"}
-          </button>
-        )}
-      </div>
 
       {d.services.length > 1 && (
         <p className="notice">

@@ -80,6 +80,16 @@ impl Remote {
     /// Sends one request, waiting and trying again while the service says
     /// "too many requests". Returns the raw status error for the caller to read.
     fn send(&self, call: &Call, path: &str) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        self.send_with(call, path, MAX_WAITS)
+    }
+
+    /// Like `send`, but gives up at once on "too many requests". Used where the
+    /// limit is counted per hour and waiting a few seconds would not help.
+    fn send_once(&self, call: &Call, path: &str) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        self.send_with(call, path, 0)
+    }
+
+    fn send_with(&self, call: &Call, path: &str, max_waits: u32) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error> {
         let url = format!("{}{}", self.base, path);
         let mut waits = 0;
         loop {
@@ -90,7 +100,7 @@ impl Remote {
                 Call::Post(None) => self.sign(self.agent.post(&url)).send_empty(),
             };
             match result {
-                Err(ureq::Error::StatusCode(429)) if waits < MAX_WAITS => {
+                Err(ureq::Error::StatusCode(429)) if waits < max_waits => {
                     waits += 1;
                     std::thread::sleep(Duration::from_secs(10 + 5 * waits as u64));
                 }
@@ -340,7 +350,7 @@ pub fn set_alias_enabled(
                 enabled
             } else {
                 let mut res = remote
-                    .send(&Call::Post(None), &format!("/api/aliases/{}/toggle", owned.alias_id))
+                    .send_once(&Call::Post(None), &format!("/api/aliases/{}/toggle", owned.alias_id))
                     .map_err(|e| match e {
                         ureq::Error::StatusCode(429) => {
                             anyhow!("SimpleLogin allows about 100 alias switches an hour. Try again a little later.")
@@ -373,6 +383,72 @@ pub fn set_alias_enabled(
         params![state, owned.instance_id, email.to_lowercase()],
     )?;
     Ok(state)
+}
+
+/// What a bulk on/off run achieved.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchResult {
+    /// Aliases that were switched by this run.
+    pub changed: u64,
+    /// Aliases that were already in the wanted state.
+    pub already: u64,
+    /// Aliases that still need switching because the run was cut short.
+    pub remaining: u64,
+    /// Why the run stopped early, in plain words.
+    pub stopped: Option<String>,
+}
+
+/// Turns on or off every linked alias a set of targets covers: all aliases a
+/// service writes to, or the named aliases themselves. Aliases that aren't in
+/// a linked SimpleLogin or addy.io account are left alone. Stops early, and
+/// says so, when the service's limit is reached (SimpleLogin allows about 100
+/// switches an hour).
+pub fn set_aliases_enabled(
+    conn: &Connection,
+    account_id: Option<i64>,
+    targets: &[crate::model::Target],
+    enabled: bool,
+    key_for: &dyn Fn(i64) -> Result<String>,
+    step: &dyn Fn(u64, u64),
+) -> Result<SwitchResult> {
+    // alias -> (currently enabled, which kind of service)
+    let mut found: std::collections::BTreeMap<String, (bool, String)> = Default::default();
+    for t in targets {
+        t.check()?;
+        let mut st = conn.prepare(
+            "SELECT DISTINCT m.alias, a.enabled, i.kind FROM messages m \
+             JOIN sl_aliases a ON a.email=m.alias JOIN sl_instances i ON i.id=a.instance_id \
+             WHERE (?1 IS NULL OR m.service=?1) AND (?2 IS NULL OR m.alias=?2) AND (?3 IS NULL OR m.account_id=?3)",
+        )?;
+        let rows = st.query_map(params![t.domain, t.alias, account_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?))
+        })?;
+        for row in rows {
+            let (alias, on, kind) = row?;
+            found.insert(alias, (on, kind));
+        }
+    }
+    let todo: Vec<(&String, &String)> = found.iter().filter(|(_, v)| v.0 != enabled).map(|(a, v)| (a, &v.1)).collect();
+    let mut result =
+        SwitchResult { changed: 0, already: (found.len() - todo.len()) as u64, remaining: 0, stopped: None };
+    let total = todo.len() as u64;
+    step(0, total);
+    for (i, (alias, kind)) in todo.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(if kind.as_str() == "addy" { ADDY_PAUSE } else { Duration::from_millis(350) });
+        }
+        match set_alias_enabled(conn, alias, enabled, key_for) {
+            Ok(_) => result.changed += 1,
+            Err(e) => {
+                result.stopped = Some(e.to_string());
+                break;
+            }
+        }
+        step(result.changed, total);
+    }
+    result.remaining = total - result.changed;
+    Ok(result)
 }
 
 // ---------- blocking a sender ----------

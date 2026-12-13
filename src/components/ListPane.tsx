@@ -24,6 +24,9 @@ interface Props {
   onCheck: (keys: string[], on: boolean) => void;
   onUnsubscribeChecked: () => void;
   onDeleteChecked: () => void;
+  /** How many of the checked items' aliases can be turned off, and the action. */
+  aliasesOn: number;
+  onAliasesOffChecked: () => void;
   onMarkChecked: (mark: Mark) => void;
   onMergeChecked: () => void;
 }
@@ -239,6 +242,12 @@ export function ListPane(p: Props) {
           </div>
           <div className="bulk-actions">
             <button className="btn btn-small" onClick={p.onUnsubscribeChecked}>Unsubscribe</button>
+            {p.aliasesOn > 0 && (
+              <button className="btn btn-small" onClick={p.onAliasesOffChecked}
+                title="Switch the aliases off at your alias service instead of unsubscribing">
+                Turn off {plural(p.aliasesOn, "alias", "aliases")}
+              </button>
+            )}
             <button className="btn btn-small btn-danger" onClick={p.onDeleteChecked}>Move to Trash</button>
             {isServices && (
               <>

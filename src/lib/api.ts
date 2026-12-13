@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { mock } from "./mock";
 import type {
   Account, Activity, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Progress, ServiceDetail, ServiceSummary,
-  SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
+  SlInstance, Stats, SwitchResult, Target, UnsubscribeResult, UpdateInfo,
 } from "./types";
 
 /** True inside the desktop app; false when the UI runs in a plain browser with sample data. */
@@ -38,6 +38,8 @@ export const api = {
     call<void>("merge_services", { sources, target, name }),
   separateService: (source: string) => call<void>("separate_service", { source }),
   splitDomain: (domain: string, on: boolean) => call<void>("split_domain", { domain, on }),
+  slSetAliases: (accountId: number | null, targets: Target[], enabled: boolean) =>
+    call<SwitchResult>("sl_set_aliases", { accountId, targets, enabled }),
   slBlockSender: (service: string, alias: string, blocked: boolean) =>
     call<number>("sl_block_sender", { service, alias, blocked }),
   deleteMail: (accountId: number | null, targets: Target[], messageIds: number[] = []) =>

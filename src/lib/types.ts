@@ -37,6 +37,15 @@ export interface ServiceSummary {
   unsubscribedAliases: number;
   mark: Mark;
   mailAfterUnsubscribe: number;
+  /** Aliases of this service that are in a linked alias account and still on. */
+  aliasesOn: number;
+}
+
+export interface SwitchResult {
+  changed: number;
+  already: number;
+  remaining: number;
+  stopped: string | null;
 }
 
 /** One service writing to one alias. */
@@ -112,7 +121,7 @@ export interface Target {
 
 export interface Progress {
   accountId: number;
-  phase: "folders" | "sync" | "delete" | "unsubscribe" | "aliases" | "update";
+  phase: "folders" | "sync" | "delete" | "unsubscribe" | "aliases" | "update" | "switch";
   folder: string;
   done: number;
   total: number;

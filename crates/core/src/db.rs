@@ -447,7 +447,9 @@ pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -
            (SELECT n.name FROM service_names n WHERE n.service=m.service), \
            (SELECT k.mark FROM service_marks k WHERE k.service=m.service), \
            (SELECT COUNT(*) FROM unsubscribes u JOIN messages x ON x.service=u.domain AND x.alias=u.alias \
-              WHERE u.domain=m.service AND u.status IN ('done','sent') AND x.date > u.at + ?3) \
+              WHERE u.domain=m.service AND u.status IN ('done','sent') AND x.date > u.at + ?3), \
+           (SELECT COUNT(DISTINCT x.alias) FROM messages x JOIN sl_aliases s ON s.email=x.alias \
+              WHERE x.service=m.service AND s.enabled=1) \
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
            AND (?2='%%' OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 OR m.alias LIKE ?2 OR lower(m.from_name) LIKE ?2 \
@@ -468,6 +470,7 @@ pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -
                 unsubscribed_aliases: r.get(5)?,
                 mark: r.get(7)?,
                 mail_after_unsubscribe: r.get(8)?,
+                aliases_on: r.get(9)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

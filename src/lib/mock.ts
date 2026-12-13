@@ -155,6 +155,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
         unsubscribedAliases: list.filter((p) => p.unsubscribedAt).length,
         mark: marks.get(domain) ?? null,
         mailAfterUnsubscribe: sum(list.map((p) => ({ ...p, messages: p.mailAfterUnsubscribe }))),
+        aliasesOn: list.filter((p) => p.slEnabled).length,
       }))
       .sort((a, b) => b.messages - a.messages);
   },
@@ -260,6 +261,14 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
     await wait(400);
     pairs.forEach((p) => { if (p.alias === email) p.slEnabled = enabled; });
     return enabled;
+  },
+  sl_set_aliases: async ({ targets, enabled }) => {
+    await wait(700);
+    const touched = new Set<string>();
+    for (const t of targets as Target[]) pairs.filter((p) => hit(p, t) && p.slEnabled !== enabled).forEach((p) => touched.add(p.alias));
+    pairs.forEach((p) => { if (touched.has(p.alias)) p.slEnabled = enabled; });
+    if (!enabled) totals.aliasesOff += touched.size;
+    return { changed: touched.size, already: 0, remaining: 0, stopped: null };
   },
   sl_block_sender: async ({ service, alias, blocked }) => {
     await wait(400);

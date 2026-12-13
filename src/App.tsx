@@ -9,7 +9,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ListPane, type View } from "./components/ListPane";
 import { AliasDetailView, ServiceDetailView, type Actions } from "./components/Detail";
 import {
-  AccountDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
+  AccountDialog, ConfirmAliasOff, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
 } from "./components/Dialogs";
 
 type Dialog =
@@ -17,6 +17,7 @@ type Dialog =
   | { kind: "simplelogin" }
   | { kind: "delete"; targets: Target[]; label: string; emails: number }
   | { kind: "unsubscribe"; targets: Target[]; label: string; aliases: number }
+  | { kind: "aliasOff"; targets: Target[]; label: string; aliases: number }
   | { kind: "results"; results: UnsubscribeResult[] }
   | { kind: "rename"; service: string; current: string; fallback: string }
   | { kind: "merge"; items: { domain: string; name: string; messages: number }[] };
@@ -173,6 +174,22 @@ export default function App() {
       notify(state ? `${alias} is on again.` : `${alias} is off. It won't receive mail.`);
     });
 
+  const aliasesOff = (targets: Target[], alsoDelete: boolean) =>
+    work("Turning aliases off", async () => {
+      const r = await api.slSetAliases(accountId, targets, false);
+      if (alsoDelete && !r.stopped) {
+        setBusy("Moving to Trash");
+        await api.deleteMail(accountId, targets);
+      }
+      setChecked(new Set());
+      if (r.stopped) {
+        notify(`Turned off ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still on. ${r.stopped}`
+          + (alsoDelete ? " Nothing was moved to Trash." : ""), true);
+      } else {
+        notify(`Turned off ${plural(r.changed, "alias", "aliases")}. They won't receive mail.`);
+      }
+    });
+
   const blockSender = (pair: Pair, block: boolean) =>
     work(block ? "Blocking sender" : "Unblocking sender", async () => {
       await api.slBlockSender(pair.domain, pair.alias, block);
@@ -249,6 +266,7 @@ export default function App() {
       notify("Moved 1 email to Trash.");
     }),
     onToggleAlias: toggleAlias,
+    onAliasesOff: (targets, label, count) => setDialog({ kind: "aliasOff", targets, label, aliases: count }),
     onBlockSender: blockSender,
   };
 
@@ -294,6 +312,15 @@ export default function App() {
             onDeleteChecked={() => setDialog({
               kind: "delete", targets: checkedTargets(), label: checkedLabel,
               emails: (isServices ? checkedServices : checkedAliases).reduce((t, x) => t + x.messages, 0),
+            })}
+            aliasesOn={isServices
+              ? checkedServices.reduce((t, s) => t + s.aliasesOn, 0)
+              : checkedAliases.filter((a) => a.slEnabled === true).length}
+            onAliasesOffChecked={() => setDialog({
+              kind: "aliasOff", targets: checkedTargets(), label: checkedLabel,
+              aliases: isServices
+                ? checkedServices.reduce((t, s) => t + s.aliasesOn, 0)
+                : checkedAliases.filter((a) => a.slEnabled === true).length,
             })}
             onMarkChecked={(mark) => markServices([...checked], mark)}
             onMergeChecked={() => setDialog({
@@ -364,6 +391,10 @@ export default function App() {
       {dialog?.kind === "unsubscribe" && (
         <ConfirmUnsubscribe label={dialog.label} aliases={dialog.aliases} onClose={() => setDialog(null)}
           onConfirm={(alsoDelete) => { const t = dialog.targets; setDialog(null); runUnsubscribe(t, alsoDelete); }} />
+      )}
+      {dialog?.kind === "aliasOff" && (
+        <ConfirmAliasOff label={dialog.label} aliases={dialog.aliases} onClose={() => setDialog(null)}
+          onConfirm={(alsoDelete) => { const t = dialog.targets; setDialog(null); aliasesOff(t, alsoDelete); }} />
       )}
       {dialog?.kind === "results" && <ResultsDialog results={dialog.results} onClose={() => setDialog(null)} />}
       {dialog?.kind === "rename" && (

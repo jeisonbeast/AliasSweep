@@ -379,6 +379,27 @@ async fn install_update(app: AppHandle) -> CmdResult<()> {
     app.restart()
 }
 
+/// Turns on or off every linked alias the targets cover.
+#[tauri::command]
+async fn sl_set_aliases(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    targets: Vec<Target>,
+    enabled: bool,
+) -> CmdResult<simplelogin::SwitchResult> {
+    let path = state.db_path.clone();
+    run(move || {
+        simplelogin::set_aliases_enabled(&db::open(&path)?, account_id, &targets, enabled, &sl_key, &|done, total| {
+            let _ = app.emit(
+                "progress",
+                Progress { account_id: 0, phase: "switch".into(), folder: String::new(), done, total },
+            );
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn sl_block_sender(state: State<'_, AppState>, service: String, alias: String, blocked: bool) -> CmdResult<u64> {
     let path = state.db_path.clone();
@@ -417,6 +438,7 @@ fn main() {
             sl_sync,
             sl_set_alias,
             sl_block_sender,
+            sl_set_aliases,
             list_aliases,
             alias_detail,
             set_mark,

@@ -49,6 +49,8 @@ pub struct ServiceSummary {
     pub mark: Option<String>,
     /// Emails that arrived after an unsubscribe should have taken effect.
     pub mail_after_unsubscribe: i64,
+    /// Aliases of this service that are in a linked alias account and still on.
+    pub aliases_on: i64,
 }
 
 /// One service writing to one alias. Shown as a row under a service

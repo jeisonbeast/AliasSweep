@@ -358,6 +358,33 @@ export function ConfirmUnsubscribe({ label, aliases, onClose, onConfirm }: {
   );
 }
 
+export function ConfirmAliasOff({ label, aliases, onClose, onConfirm }: {
+  label: string; aliases: number; onClose: () => void; onConfirm: (alsoDelete: boolean) => void;
+}) {
+  const [alsoDelete, setAlsoDelete] = useState(false);
+  return (
+    <Modal title={`Turn off ${plural(aliases, "alias", "aliases")}?`} onClose={onClose}>
+      <div className="modal-body">
+        <p>
+          This switches off {aliases === 1 ? "the alias" : "every alias"} used with <strong>{label}</strong> at your
+          alias service, without unsubscribing. An alias that is off receives nothing from anyone, and you can turn
+          it back on whenever you like.
+        </p>
+        <label className="checkline">
+          <input type="checkbox" checked={alsoDelete} onChange={(e) => setAlsoDelete(e.target.checked)} />
+          Also move their emails to Trash
+        </label>
+      </div>
+      <footer className="modal-foot">
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" onClick={() => onConfirm(alsoDelete)}>
+          {aliases === 1 ? "Turn off alias" : "Turn off aliases"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
 const STATUS_LABEL: Record<UnsubscribeResult["status"], string> = {
   done: "Unsubscribed", sent: "Email sent", open: "Needs your browser", none: "No option offered", failed: "Didn't work",
 };
