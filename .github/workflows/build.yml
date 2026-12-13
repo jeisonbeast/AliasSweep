@@ -58,13 +58,20 @@ jobs:
             echo "$tag is already released: building without a release."
             exit 0
           fi
-          if [ -z "$existing" ]; then
-            gh release create "$tag" --draft --target "$GITHUB_SHA" \
-              --title "AliasSweep $version" --generate-notes
-            existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-              --jq ".[] | select(.tag_name==\"$tag\") | \"\(.id) \(.draft)\"" | head -1)
+          if [ -n "$existing" ]; then
+            id="${existing%% *}"
+          else
+            # Create the draft through the API so its id comes straight back.
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
+              -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+              -f name="AliasSweep $version" -F draft=true -F generate_release_notes=true \
+              --jq .id)
           fi
-          echo "release_id=${existing%% *}" >> "$GITHUB_OUTPUT"
+          if [ -z "$id" ]; then
+            echo "Could not create or find the release for $tag." >&2
+            exit 1
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   app:
