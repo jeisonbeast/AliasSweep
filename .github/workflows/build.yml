@@ -21,6 +21,8 @@ jobs:
           python3 scripts/fake_imap.py 11143 &
           sleep 1
           ALIASSWEEP_TEST_IMAP=11143 cargo test -p aliassweep-core
+      - name: Commands match between the shell and the interface
+        run: python3 scripts/check_commands.py
       - name: Interface type-check and build
         run: |
           npm ci

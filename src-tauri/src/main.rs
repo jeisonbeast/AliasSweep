@@ -429,6 +429,33 @@ async fn set_setting(state: State<'_, AppState>, key: String, value: String) -> 
     run(move || db::set_setting(&db::connect(&path)?, &key, &value)).await
 }
 
+/// Turns on or off every linked alias the targets cover.
+#[tauri::command]
+async fn sl_set_aliases(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    targets: Vec<Target>,
+    enabled: bool,
+) -> CmdResult<simplelogin::SwitchResult> {
+    let path = state.db_path.clone();
+    run(move || {
+        simplelogin::set_aliases_enabled(&db::connect(&path)?, account_id, &targets, enabled, &sl_key, &|done, total| {
+            let _ = app.emit(
+                "progress",
+                Progress { account_id: 0, phase: "switch".into(), folder: String::new(), done, total },
+            );
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sl_block_sender(state: State<'_, AppState>, service: String, alias: String, blocked: bool) -> CmdResult<u64> {
+    let path = state.db_path.clone();
+    run(move || simplelogin::set_sender_blocked(&db::connect(&path)?, &service, &alias, blocked, &sl_key)).await
+}
+
 // ---------- closing while work is unfinished ----------
 
 /// The window reports how many tasks are running or waiting.
