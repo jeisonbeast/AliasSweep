@@ -23,6 +23,8 @@ jobs:
           ALIASSWEEP_TEST_IMAP=11143 cargo test -p aliassweep-core
       - name: Commands match between the shell and the interface
         run: python3 scripts/check_commands.py
+      - name: This version has release notes
+        run: python3 scripts/release_notes.py "$(node -p "require('./src-tauri/tauri.conf.json').version")"
       - name: Interface type-check and build
         run: |
           npm ci
@@ -42,6 +44,7 @@ jobs:
       release_id: ${{ steps.plan.outputs.release_id }}
       tag: ${{ steps.plan.outputs.tag }}
       prerelease: ${{ steps.plan.outputs.prerelease }}
+      notes: ${{ steps.plan.outputs.notes }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
@@ -55,6 +58,10 @@ jobs:
           # only reaches people who chose beta versions in the app.
           case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          # The notes for this version, from CHANGELOG.md. They go on the release
+          # page and into the update file the app reads.
+          python3 scripts/release_notes.py "$version" > notes.md
+          { echo "notes<<END_OF_NOTES"; cat notes.md; echo "END_OF_NOTES"; } >> "$GITHUB_OUTPUT"
           if [ "$HAS_KEY" != "true" ]; then
             echo "No signing key set: building without a release."
             exit 0
@@ -71,7 +78,7 @@ jobs:
             # Create the draft through the API so its id comes straight back.
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
               -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
-              -f name="AliasSweep $version" -F draft=true -F prerelease=$prerelease -F generate_release_notes=true \
+              -f name="AliasSweep $version" -F draft=true -F prerelease=$prerelease -F body=@notes.md \
               --jq .id)
           fi
           if [ -z "$id" ]; then
@@ -127,6 +134,7 @@ jobs:
         with:
           args: ${{ matrix.args }} ${{ needs.plan.outputs.prerelease == 'true' && matrix.beta_args || '' }} ${{ needs.plan.outputs.release_id != '' && '--config src-tauri/tauri.updater.conf.json' || '' }}
           releaseId: ${{ needs.plan.outputs.release_id }}
+          releaseBody: ${{ needs.plan.outputs.notes }}
           tagName: ${{ needs.plan.outputs.tag }}
           uploadWorkflowArtifacts: true
 
@@ -141,6 +149,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
@@ -158,3 +167,8 @@ jobs:
               --notes "Nothing to download here. This holds the update file that apps set to receive beta versions read. Get AliasSweep from the latest release instead."
           fi
           gh release upload channel-beta latest.json --repo "$GITHUB_REPOSITORY" --clobber
+          # Keep every release page's notes in step with CHANGELOG.md.
+          for version in $(python3 scripts/release_notes.py --list); do
+            python3 scripts/release_notes.py "$version" > notes.md
+            gh release edit "v$version" --repo "$GITHUB_REPOSITORY" --notes-file notes.md >/dev/null 2>&1 || true
+          done

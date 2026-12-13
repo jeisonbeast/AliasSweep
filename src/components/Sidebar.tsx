@@ -28,6 +28,8 @@ interface Props {
   update: UpdateInfo | null;
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
+  onWhatsNew: () => void;
+  hideStats: boolean;
 }
 
 /** One line saying how far the current task has got. */
@@ -93,7 +95,7 @@ export function Sidebar(p: Props) {
         <PlusIcon /> <span className="side-label">{p.instances.length ? "Manage" : "Link SimpleLogin or addy.io"}</span>
       </button>
 
-      {p.activity && secondsSaved(p.activity) > 0 && (
+      {!p.hideStats && p.activity && secondsSaved(p.activity) > 0 && (
         <>
           <h2 className="side-heading">Your cleanup so far</h2>
           <dl className="tally">
@@ -160,14 +162,20 @@ export function Sidebar(p: Props) {
         {p.update && !p.busy && (
           <div className="update">
             <strong>Version {p.update.version} is available</strong>
-            <button className="btn btn-primary btn-small" onClick={p.onInstallUpdate}>Update and restart</button>
+            <div className="update-actions">
+              <button className="btn btn-primary btn-small" onClick={p.onInstallUpdate}>Update and restart</button>
+              {p.update.notes.trim() && <button className="link" onClick={p.onWhatsNew}>What's new</button>}
+            </div>
           </div>
         )}
         <div className="side-meta">
           <p className="side-note">{isDesktop ? "Your mail stays on this computer." : "Sample data, not your mail."}</p>
           {p.version && (
             <p className="side-version">
-              Version {p.version}
+              <span>
+                Version {p.version.split("-")[0]}
+                {p.version.includes("-") && <span className="tag tag-alias tag-inline" title={p.version}>Beta {p.version.split(".").pop()}</span>}
+              </span>
               {!p.update && <button className="link" onClick={p.onCheckUpdate} disabled={!!p.busy}>Check for updates</button>}
             </p>
           )}

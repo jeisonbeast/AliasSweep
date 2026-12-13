@@ -277,6 +277,18 @@ input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; margin:
 .modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 12px 4px 20px; }
 .modal-head h2 { flex: 1; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
 .modal-form { display: contents; }
+.settings { gap: 20px; }
+.settings section { display: grid; gap: 10px; }
+.settings section + section { padding-top: 18px; border-top: 1px solid var(--line); }
+.settings .sub-title { margin: 0; }
+.settings-row { display: flex; align-items: center; gap: 16px; }
+.settings-row > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.settings-row .btn { flex: none; }
+.notes { display: grid; gap: 8px; padding-left: 18px; list-style: disc; color: var(--ink); }
+.notes li { padding-left: 2px; }
+.notes .notes-plain { list-style: none; margin-left: -18px; color: var(--muted); }
+.update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.update-actions .link { white-space: nowrap; }
 .modal-body { display: grid; gap: 12px; padding: 8px 20px 16px; overflow-y: auto; }
 .modal-body p { color: var(--muted); }
 .modal-body p strong { color: var(--ink); }

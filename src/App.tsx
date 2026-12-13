@@ -9,7 +9,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ListPane, type View } from "./components/ListPane";
 import { AliasDetailView, ServiceDetailView, type Actions } from "./components/Detail";
 import {
-  AccountDialog, ConfirmAliasOff, ConfirmQuit, SettingsDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
+  AccountDialog, ConfirmAliasOff, ConfirmQuit, SettingsDialog, WhatsNewDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
 } from "./components/Dialogs";
 
 /** A task waiting its turn or running. Tasks run one at a time, in order. */
@@ -36,6 +36,7 @@ type Dialog =
   | { kind: "results"; results: UnsubscribeResult[] }
   | { kind: "quit" }
   | { kind: "settings" }
+  | { kind: "whatsnew" }
   | { kind: "rename"; service: string; current: string; fallback: string }
   | { kind: "merge"; items: { domain: string; name: string; messages: number }[] };
 
@@ -72,11 +73,19 @@ export default function App() {
   const [settings, setSettings] = useState<Record<string, string>>({});
   const toastTimer = useRef<number | undefined>(undefined);
 
+  // A short history of what the app did, for bug reports. Never mail contents.
+  const log = useRef<string[]>([]);
+  const record = useCallback((line: string) => {
+    log.current.push(`${new Date().toISOString().slice(11, 19)}  ${line}`);
+    if (log.current.length > 400) log.current.splice(0, log.current.length - 400);
+  }, []);
+
   const notify = useCallback((text: string, bad = false) => {
+    record(`${bad ? "ERROR" : "note"}: ${text}`);
     setToast({ text, bad });
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), bad ? 9000 : 4500);
-  }, []);
+  }, [record]);
 
   const loadList = useCallback(async () => {
     const [list, byAlias, st, done] = await Promise.all([
@@ -108,7 +117,16 @@ export default function App() {
     attempt(3);
     return () => { live = false; };
   }, []);
-  useEffect(() => onProgress(setProgress), []);
+  useEffect(() => {
+    let last = "";
+    return onProgress((p) => {
+      setProgress(p);
+      // Log folder changes and finished counts, not every tick.
+      const line = p.phase === "folder" ? `folder ${p.done + 1}/${p.total}: ${p.folder}`
+        : p.total > 0 && (p.done === 0 || p.done === p.total) ? `${p.phase} ${p.done}/${p.total} ${p.folder}` : "";
+      if (line && line !== last) { last = line; record(line); }
+    });
+  }, [record]);
 
   // Look for a newer release once at launch. A failed check stays quiet.
   useEffect(() => {
@@ -176,6 +194,7 @@ export default function App() {
     if (!job) return publishJobs();
     running.current = job;
     job.startedAt = Date.now();
+    record(`START ${job.label}`);
     setProgress(null);
     publishJobs();
     const abandoned = new Promise<void>((resolve) => { job.abandon = resolve; });
@@ -188,13 +207,14 @@ export default function App() {
     // Normally we wait for the task. If it was told to stop and still hasn't
     // come back, `abandoned` lets the queue carry on without it.
     await Promise.race([ran, abandoned]);
+    record(`END ${job.label} after ${Math.round((Date.now() - (job.startedAt ?? Date.now())) / 1000)}s${job.stopping ? " (stopped)" : ""}`);
     running.current = null;
     setProgress(null);
     job.finished();
     await reload.current().catch(() => {});
     publishJobs();
     pump();
-  }, [publishJobs, notify]);
+  }, [publishJobs, notify, record]);
 
   /** Stops the task in progress. If it doesn't come back promptly, the next task starts anyway. */
   const stopRunning = () => {
@@ -378,6 +398,39 @@ export default function App() {
     }
   };
 
+  const copyLog = async () => {
+    const text = [
+      `AliasSweep ${appVersion} (${settings.update_channel === "beta" ? "beta" : "finished"} versions)`,
+      navigator.userAgent,
+      `${accounts?.length ?? 0} mailboxes, ${instances.length} alias services, ${stats?.messages ?? 0} emails indexed`,
+      busy ? `Running now: ${busy}` : "Nothing running",
+      "",
+      ...log.current,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Older webviews: copy through a hidden text box instead.
+      const box = document.createElement("textarea");
+      box.value = text;
+      document.body.appendChild(box);
+      box.select();
+      const ok = document.execCommand("copy");
+      box.remove();
+      return ok;
+    }
+  };
+
+  /** For when the list looks wrong: stop everything, forget what was read, read it all again. */
+  const resetAndRescan = () => {
+    setDialog(null);
+    setSelected(null);
+    cancelWaiting(null);
+    stopRunning();
+    if (accounts?.length) sync(accounts, true);
+  };
+
   const installUpdate = () => {
     if (!update) return;
     const version = update.version;
@@ -431,6 +484,7 @@ export default function App() {
         onEditAccount={(account) => setDialog({ kind: "account", account })}
         onSimpleLogin={() => setDialog({ kind: "simplelogin" })}
         onSync={() => sync(accountId ? accounts.filter((a) => a.id === accountId) : accounts)}
+        hideStats={settings.hide_stats === "1"} onWhatsNew={() => setDialog({ kind: "whatsnew" })}
         version={appVersion} activity={activity} update={update} onCheckUpdate={checkForUpdate} onInstallUpdate={installUpdate} />
 
       {first ? (
@@ -556,7 +610,12 @@ export default function App() {
         <ConfirmQuit tasks={jobs.waiting.length + (busy ? 1 : 0)} onClose={() => setDialog(null)} onQuit={() => api.quit()} />
       )}
       {dialog?.kind === "settings" && (
-        <SettingsDialog settings={settings} version={appVersion} onClose={() => setDialog(null)} onChange={changeSetting} />
+        <SettingsDialog settings={settings} version={appVersion} onClose={() => setDialog(null)} onChange={changeSetting}
+          onReset={resetAndRescan} onCopyLog={copyLog} />
+      )}
+      {dialog?.kind === "whatsnew" && update && (
+        <WhatsNewDialog version={update.version} notes={update.notes} onClose={() => setDialog(null)}
+          onInstall={() => { setDialog(null); installUpdate(); }} />
       )}
       {dialog?.kind === "rename" && (
         <RenameDialog current={dialog.current} fallback={dialog.fallback} onClose={() => setDialog(null)}

@@ -278,8 +278,11 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   cancel_task: async ({ taskId }) => { stopped.add(taskId); },
   set_pending: async () => undefined,
   quit: async () => undefined,
-  app_version: async () => "0.3.0",
-  check_update: async () => null,
+  app_version: async () => "0.7.0-beta.3",
+  // Set ?update in the address bar to preview the update card with notes.
+  check_update: async () => (location.search.includes("update")
+    ? { version: "0.8.0", notes: "- Stop button for the task in progress.\n- A scan shows which folder it is on, so there is\n  always something to see.\n- Tidier sidebar footer." }
+    : null),
   install_update: async () => { await wait(1500); },
   sl_set_alias: async ({ email, enabled }) => {
     await wait(400);

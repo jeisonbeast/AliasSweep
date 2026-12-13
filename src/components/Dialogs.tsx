@@ -512,42 +512,121 @@ export function MergeDialog({ items, onClose, onMerge }: {
 
 // ---------- settings ----------
 
-export function SettingsDialog({ settings, version, onClose, onChange }: {
+export function SettingsDialog({ settings, version, onClose, onChange, onReset, onCopyLog }: {
   settings: Record<string, string>;
   version: string;
   onClose: () => void;
   onChange: (key: string, value: string) => void;
+  onReset: () => void;
+  onCopyLog: () => Promise<boolean>;
 }) {
   const channel = settings.update_channel === "beta" ? "beta" : "stable";
+  const [confirming, setConfirming] = useState(false);
+  const [copied, setCopied] = useState<"" | "yes" | "no">("");
   return (
-    <Modal title="Settings" onClose={onClose}>
-      <div className="modal-body">
-        <label className="field">
-          <span>Updates</span>
-          <select value={channel} onChange={(e) => onChange("update_channel", e.target.value)}>
-            <option value="stable">Finished versions only</option>
-            <option value="beta">Beta versions too</option>
-          </select>
-        </label>
-        <label className="field">
-          <span>Check for new mail automatically</span>
-          <select value={settings.auto_scan ?? "off"} onChange={(e) => onChange("auto_scan", e.target.value)}>
-            <option value="off">Never, only when I press the button</option>
-            <option value="launch">When the app opens</option>
-            <option value="30">When the app opens, then every 30 minutes</option>
-            <option value="60">When the app opens, then every hour</option>
-            <option value="180">When the app opens, then every 3 hours</option>
-          </select>
-        </label>
-        <p className="hint">
-          {channel === "beta"
-            ? "You get new features early, before they are fully tested. Things may break. Switching back keeps the version you have until a finished version overtakes it."
-            : "You get a version once it is considered finished."}
-          {version ? ` You are on ${version}.` : ""}
-        </p>
+    <Modal title="Settings" onClose={onClose} wide>
+      <div className="modal-body settings">
+        <section>
+          <h3 className="sub-title">New mail</h3>
+          <label className="field">
+            <span>Check for new mail automatically</span>
+            <select value={settings.auto_scan ?? "off"} onChange={(e) => onChange("auto_scan", e.target.value)}>
+              <option value="off">Never, only when I press the button</option>
+              <option value="launch">When the app opens</option>
+              <option value="30">When the app opens, then every 30 minutes</option>
+              <option value="60">When the app opens, then every hour</option>
+              <option value="180">When the app opens, then every 3 hours</option>
+            </select>
+          </label>
+        </section>
+
+        <section>
+          <h3 className="sub-title">Sidebar</h3>
+          <label className="checkline">
+            <input type="checkbox" checked={settings.hide_stats !== "1"}
+              onChange={(e) => onChange("hide_stats", e.target.checked ? "0" : "1")} />
+            Show "Your cleanup so far" (emails moved, unsubscribes, time saved)
+          </label>
+        </section>
+
+        <section>
+          <h3 className="sub-title">Updates</h3>
+          <label className="field">
+            <span>Which versions to install</span>
+            <select value={channel} onChange={(e) => onChange("update_channel", e.target.value)}>
+              <option value="stable">Finished versions only</option>
+              <option value="beta">Beta versions too</option>
+            </select>
+          </label>
+          <p className="hint">
+            {channel === "beta"
+              ? "You get new features early, before they are fully tested. Things may break. Switching back keeps the version you have until a finished version overtakes it."
+              : "You get a version once it is considered finished."}
+            {version ? ` You are on ${version}.` : ""}
+          </p>
+        </section>
+
+        <section>
+          <h3 className="sub-title">If something looks wrong</h3>
+          <div className="settings-row">
+            <div>
+              <strong>Clear scanned mail and rescan</strong>
+              <p className="hint">
+                Stops what is running, forgets everything read from your mailboxes and reads them again. Nothing is
+                deleted from your mail, and your marks, merges, names and unsubscribe history are kept.
+              </p>
+            </div>
+            {confirming ? (
+              <button className="btn btn-danger" onClick={() => { setConfirming(false); onReset(); }}>Yes, clear and rescan</button>
+            ) : (
+              <button className="btn" onClick={() => setConfirming(true)}>Clear and rescan</button>
+            )}
+          </div>
+          <div className="settings-row">
+            <div>
+              <strong>Copy the activity log</strong>
+              <p className="hint">
+                What the app did recently: tasks, folder names, counts and error messages. It never contains the
+                contents of your mail. Paste it into a bug report.
+              </p>
+            </div>
+            <button className="btn" onClick={async () => setCopied((await onCopyLog()) ? "yes" : "no")}>
+              {copied === "yes" ? "Copied" : copied === "no" ? "Couldn't copy" : "Copy log"}
+            </button>
+          </div>
+        </section>
       </div>
       <footer className="modal-foot">
         <button className="btn btn-primary" onClick={onClose}>Done</button>
+      </footer>
+    </Modal>
+  );
+}
+
+/** Shows a version's notes: plain lines, with "- " lines as a list. */
+export function WhatsNewDialog({ version, notes, onClose, onInstall }: {
+  version: string; notes: string; onClose: () => void; onInstall: () => void;
+}) {
+  // Join wrapped lines back onto the list item or paragraph they belong to.
+  const items: { bullet: boolean; text: string }[] = [];
+  for (const raw of notes.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("- ")) items.push({ bullet: true, text: line.slice(2) });
+    else if (items.length && raw.startsWith(" ")) items[items.length - 1].text += " " + line;
+    else items.push({ bullet: false, text: line.replace(/^#+\s*/, "") });
+  }
+  return (
+    <Modal title={`What's new in ${version}`} onClose={onClose} wide>
+      <div className="modal-body">
+        {items.length === 0 && <p>This version has no notes.</p>}
+        <ul className="notes">
+          {items.map((i, k) => <li key={k} className={i.bullet ? "" : "notes-plain"}>{i.text}</li>)}
+        </ul>
+      </div>
+      <footer className="modal-foot">
+        <button className="btn" onClick={onClose}>Not now</button>
+        <button className="btn btn-primary" onClick={onInstall}>Update and restart</button>
       </footer>
     </Modal>
   );

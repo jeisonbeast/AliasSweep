@@ -1,6 +1,6 @@
 [package]
 name = "aliassweep-core"
-version = "0.7.0-beta.2"
+version = "0.7.0-beta.3"
 edition = "2021"
 license = "MIT"
 description = "Mail sync, alias grouping, delete and unsubscribe engine for AliasSweep"

@@ -467,7 +467,7 @@ async fn install_update(app: AppHandle) -> CmdResult<()> {
 
 // ---------- settings ----------
 
-const SETTING_KEYS: [&str; 2] = ["update_channel", "auto_scan"];
+const SETTING_KEYS: [&str; 3] = ["update_channel", "auto_scan", "hide_stats"];
 
 #[tauri::command]
 async fn get_settings(state: State<'_, AppState>) -> CmdResult<std::collections::HashMap<String, String>> {
