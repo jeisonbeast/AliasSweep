@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { mock } from "./mock";
+import { listeners, mock } from "./mock";
 import type {
   Account, Activity, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Progress, ServiceDetail, ServiceSummary,
   SlInstance, Stats, SwitchResult, Target, UnsubscribeResult, UpdateInfo,
@@ -65,7 +65,10 @@ export const api = {
 };
 
 export function onProgress(handler: (p: Progress) => void): () => void {
-  if (!isDesktop) return () => {};
+  if (!isDesktop) {
+    listeners.add(handler);
+    return () => { listeners.delete(handler); };
+  }
   const unlisten = listen<Progress>("progress", (e) => handler(e.payload));
   return () => { unlisten.then((f) => f()); };
 }

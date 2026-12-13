@@ -71,11 +71,16 @@ strong { font-weight: 600; }
 .app { display: grid; grid-template-columns: 216px minmax(340px, 400px) 1fr; height: 100%; }
 
 /* ---------- sidebar ---------- */
-.sidebar { display: flex; flex-direction: column; padding: 14px 10px 12px; gap: 1px; min-height: 0; overflow-y: auto; }
+/* Three fixed zones: the name on top, the lists in the middle (the only part
+   that scrolls), and the task status pinned to the bottom so it never moves. */
+.sidebar { display: flex; flex-direction: column; padding: 14px 0 12px; min-height: 0; overflow: hidden; }
+.sidebar > .brand { padding-left: 18px; padding-right: 18px; flex: none; }
+.side-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 10px; display: flex; flex-direction: column; gap: 1px; scrollbar-width: thin; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 14px; letter-spacing: -0.01em; padding: 2px 8px 10px; }
 .brand-mark { width: 16px; height: 16px; border-radius: 5px; background: var(--accent); position: relative; }
 .brand-mark::after { content: ""; position: absolute; left: 4px; right: 4px; top: 7px; height: 2px; border-radius: 1px; background: var(--on-accent); box-shadow: 0 -3.5px 0 -0.5px var(--on-accent), 0 3.5px 0 -0.5px var(--on-accent); }
 .side-heading { font-size: 11.5px; font-weight: 600; color: var(--faint); padding: 14px 8px 4px; }
+.side-scroll > .side-heading:first-child { padding-top: 4px; }
 .side-item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 6px 8px; border-radius: 6px; text-align: left; color: var(--ink); }
 .side-item svg { color: var(--muted); flex: none; }
 button.side-item:hover, div.side-item:hover { background: var(--hover); }
@@ -95,30 +100,35 @@ div.side-item { padding: 0; }
 .tally dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tally-time { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
 .tally-time dd { color: var(--accent); }
-.side-foot { margin-top: auto; padding: 14px 4px 0; }
-.side-note { color: var(--faint); font-size: 11.5px; padding: 8px 4px 0; }
-.side-version { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 11.5px; padding: 4px 4px 0; font-variant-numeric: tabular-nums; }
+.side-foot { flex: none; padding: 10px 10px 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+.side-foot > * { min-width: 0; }
+.side-meta { padding: 8px 8px 0; display: grid; gap: 2px; }
+.side-note { color: var(--faint); font-size: 11.5px; }
+.side-version { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 11.5px; padding: 0; font-variant-numeric: tabular-nums; }
 .side-version { white-space: nowrap; }
 .side-version .link { font-size: 11.5px; }
 .side-version .link:disabled { opacity: 0.5; }
-.update { display: grid; gap: 7px; justify-items: start; margin: 10px 0 2px; padding: 10px; border-radius: 9px; background: var(--accent-soft); color: var(--ink); }
-.status { padding: 2px 4px 4px; }
+.update { display: grid; gap: 7px; justify-items: start; margin: 8px 0 2px; padding: 10px; border-radius: 9px; background: var(--accent-soft); color: var(--ink); }
+.status { padding: 2px 8px 6px; }
 .status-text { font-weight: 600; }
 .status-sub { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue { margin-top: 10px; font-size: 12px; }
 .queue-head { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-weight: 600; }
 .queue-head .link { font-size: 11.5px; }
 .queue ul { margin-top: 2px; }
-.queue li { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.queue li { display: flex; align-items: center; gap: 4px; height: 22px; color: var(--muted); }
 .queue li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue li .icon-btn { width: 20px; height: 20px; flex: none; }
 .queue-more { padding: 2px 0; color: var(--faint); }
 .queue-note { color: var(--faint); font-size: 11.5px; padding-top: 8px; }
-.status { margin-bottom: 8px; }
-.status-top { display: flex; align-items: flex-start; gap: 8px; }
-.status-top .status-text { flex: 1; min-width: 0; }
-.status-sub { display: flex; gap: 8px; }
-.status-time { margin-left: auto; color: var(--faint); }
+.status { margin-bottom: 4px; }
+/* Every line here keeps one height and never wraps, so the block holds still
+   while the numbers change. */
+.status-top { display: flex; align-items: center; gap: 8px; height: 26px; }
+.status-top .status-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-sub { display: flex; gap: 8px; height: 18px; overflow: visible; }
+.status-count { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-time { flex: none; width: 5ch; text-align: right; color: var(--faint); font-variant-numeric: tabular-nums; }
 .btn-left-self { justify-self: start; }
 .meter { height: 3px; border-radius: 2px; background: var(--line); margin-top: 7px; overflow: hidden; }
 .meter span { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.2s; }

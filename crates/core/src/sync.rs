@@ -153,7 +153,9 @@ fn sync_folder(
     let report = |done: u64| {
         (scan.progress)(Progress { account_id: acc.id, phase: "sync".into(), folder: folder.to_string(), done, total })
     };
-    report(0);
+    if total > 0 {
+        report(0);
+    }
     for (set, n) in uid_sets(&missing, FETCH_CHUNK) {
         stop_if(scan.cancel)?;
         let mut fetched = s.uid_fetch(&set, fetch_query(scan.only_wanted))?;
@@ -219,8 +221,18 @@ pub fn sync_account(
         let v = st.query_map([acc.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         v
     };
-    for (id, name, validity) in folders {
+    let folder_count = folders.len() as u64;
+    for (index, (id, name, validity)) in folders.into_iter().enumerate() {
         stop_if(cancel)?;
+        // Which folder is being checked, so there is always something to see,
+        // even when a folder turns out to have nothing new.
+        progress(Progress {
+            account_id: acc.id,
+            phase: "folder".into(),
+            folder: name.clone(),
+            done: index as u64,
+            total: folder_count,
+        });
         match sync_folder(&mut s, conn, &mut scan, id, &name, validity) {
             Ok(()) => {}
             // The server answered "no" for this one folder (it was removed, or is

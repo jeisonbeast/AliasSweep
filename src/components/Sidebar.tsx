@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Account, Activity, Progress, SlInstance, UpdateInfo } from "../lib/types";
 import { duration, n, SECONDS, secondsSaved } from "../lib/format";
 import { isDesktop } from "../lib/api";
-import { CloseIcon, GearIcon, InboxIcon, MaskIcon, PlusIcon, StackIcon, SyncIcon } from "./Icons";
+import { CloseIcon, GearIcon, ListIcon, InboxIcon, MaskIcon, PlusIcon, StackIcon, SyncIcon } from "./Icons";
 
 interface Props {
   accounts: Account[];
@@ -30,6 +30,16 @@ interface Props {
   onInstallUpdate: () => void;
 }
 
+/** One line saying how far the current task has got. */
+function describe(pr: Progress | null): string {
+  if (!pr) return "Starting";
+  if (pr.phase === "folders") return "Reading the folder list";
+  if (pr.phase === "folder") return `Folder ${n(pr.done + 1)} of ${n(pr.total)}: ${pr.folder}`;
+  if (pr.total <= 0) return "Working";
+  if (pr.phase === "update") return `${(pr.done / 1048576).toFixed(1)} of ${(pr.total / 1048576).toFixed(1)} MB`;
+  return `${n(pr.done)} of ${n(pr.total)}${pr.folder ? ` in ${pr.folder}` : ""}`;
+}
+
 /** "0:42" or "12:05": how long the current task has been going. */
 function useElapsed(startedAt: number): string {
   const [now, setNow] = useState(Date.now());
@@ -53,6 +63,7 @@ export function Sidebar(p: Props) {
         AliasSweep
       </div>
 
+      <div className="side-scroll">
       <h2 className="side-heading">Mailboxes</h2>
       <button className={`side-item ${p.selected === null ? "is-active" : ""}`} onClick={() => p.onSelect(null)}>
         <StackIcon /> <span className="side-label">All mailboxes</span>
@@ -98,22 +109,20 @@ export function Sidebar(p: Props) {
         </>
       )}
 
+      </div>
+
       <div className="side-foot">
         {p.busy && (
           <div className="status" role="status">
             <div className="status-top">
-              <div className="status-text">{p.stopping ? "Stopping" : p.busy}</div>
+              <div className="status-text" title={p.busy}>{p.stopping ? "Stopping" : p.busy}</div>
               <button className="btn btn-small" onClick={p.onStop} disabled={p.stopping}
                 title="Stop this task. What it already did stays done, and the next task starts.">
                 Stop
               </button>
             </div>
             <div className="status-sub">
-              {p.progress && p.progress.total > 0
-                ? p.progress.phase === "update"
-                  ? `${(p.progress.done / 1048576).toFixed(1)} of ${(p.progress.total / 1048576).toFixed(1)} MB`
-                  : `${p.progress.folder ? `${p.progress.folder}: ` : ""}${n(p.progress.done)} of ${n(p.progress.total)}`
-                : "Working"}
+              <span className="status-count" title={p.progress?.folder || undefined}>{describe(p.progress)}</span>
               <span className="status-time">{elapsed}</span>
             </div>
             <div className={`meter ${pct === null ? "is-indeterminate" : ""}`}>
@@ -138,29 +147,31 @@ export function Sidebar(p: Props) {
                 </ul>
               </div>
             )}
-            <p className="queue-note">Keep the app open until this finishes. Closing it cancels what hasn't started.</p>
+            <p className="queue-note">Closing the app cancels what hasn't started.</p>
           </div>
         )}
         <button className="btn btn-quiet btn-block" onClick={p.onSync} disabled={!p.accounts.length || p.scanQueued}>
           <SyncIcon /> Check for new mail
         </button>
         {p.hasResults && (
-          <button className="btn btn-quiet btn-block" onClick={p.onShowResults}>Last unsubscribe results</button>
+          <button className="btn btn-quiet btn-block" onClick={p.onShowResults}><ListIcon /> Last unsubscribe results</button>
         )}
+        <button className="btn btn-quiet btn-block" onClick={p.onSettings}><GearIcon /> Settings</button>
         {p.update && !p.busy && (
           <div className="update">
             <strong>Version {p.update.version} is available</strong>
             <button className="btn btn-primary btn-small" onClick={p.onInstallUpdate}>Update and restart</button>
           </div>
         )}
-        <p className="side-note">{isDesktop ? "Your mail stays on this computer." : "Sample data. The desktop app shows your own mail."}</p>
-        <button className="btn btn-quiet btn-block" onClick={p.onSettings}><GearIcon /> Settings</button>
-        {p.version && (
-          <p className="side-version">
-            Version {p.version}
-            {!p.update && <button className="link" onClick={p.onCheckUpdate} disabled={!!p.busy}>Check for updates</button>}
-          </p>
-        )}
+        <div className="side-meta">
+          <p className="side-note">{isDesktop ? "Your mail stays on this computer." : "Sample data, not your mail."}</p>
+          {p.version && (
+            <p className="side-version">
+              Version {p.version}
+              {!p.update && <button className="link" onClick={p.onCheckUpdate} disabled={!!p.busy}>Check for updates</button>}
+            </p>
+          )}
+        </div>
       </div>
     </nav>
   );

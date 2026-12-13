@@ -1,7 +1,7 @@
 // Sample data so the interface runs in a plain browser (`npm run dev`)
 // without a mail server. The desktop app never uses this file's data.
 import type {
-  Account, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Pair, ServiceDetail, ServiceSummary,
+  Account, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Pair, Progress, ServiceDetail, ServiceSummary,
   SlInstance, Stats, Target, UnsubscribeResult,
 } from "./types";
 
@@ -79,6 +79,9 @@ marks.set("paypal.com", "keep");
 marks.set("zoom.us", "done");
 
 const settings: Record<string, string> = {};
+/** Sample progress reports, delivered the same way the desktop app's are. */
+const emit = (p: Progress) => listeners.forEach((l) => l(p));
+export const listeners = new Set<(p: Progress) => void>();
 const stopped = new Set<number>();
 const totals = { trashed: 4812, unsubscribed: 137, linksOpened: 9, aliasesOff: 21, sendersBlocked: 6 };
 const nameOf = (domain: string) => names.get(domain) ?? derived(domain);
@@ -137,7 +140,18 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       enabled: i < 3, messages: i < 3 ? 1200 - i * 400 : 0,
     })),
   set_folder_enabled: async () => undefined,
-  sync_account: async () => { await wait(900); return { added: 0, removed: 0, skipped: [] }; },
+  sync_account: async ({ accountId }) => {
+    const folders = ["Archive", "Folders/Receipts", "INBOX"];
+    for (let i = 0; i < folders.length; i++) {
+      emit({ accountId, phase: "folder", folder: folders[i], done: i, total: folders.length });
+      await wait(500);
+    }
+    for (let done = 0; done <= 1000; done += 250) {
+      emit({ accountId, phase: "sync", folder: "INBOX", done, total: 1000 });
+      await wait(350);
+    }
+    return { added: 0, removed: 0, skipped: [] };
+  },
   stats: async (): Promise<Stats> => ({
     messages: sum(pairs),
     services: new Set(pairs.map((p) => p.domain)).size,
