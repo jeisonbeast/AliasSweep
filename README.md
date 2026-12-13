@@ -39,7 +39,7 @@ Linux. Built for people with hundreds or thousands of email aliases.
 Download an installer from the Releases page once a version is tagged, or build it yourself:
 
 ```sh
-# needs Node 20+ and Rust (https://rustup.rs)
+# needs Node 24 or newer and Rust (https://rustup.rs)
 # Linux also needs: libwebkit2gtk-4.1-dev librsvg2-dev libssl-dev libdbus-1-dev
 npm install
 npm run tauri dev      # run it

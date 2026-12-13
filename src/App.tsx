@@ -29,7 +29,7 @@ export default function App() {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
   const [version, setVersion] = useState(0);
-  const toastTimer = useRef<number>();
+  const toastTimer = useRef<number | undefined>(undefined);
 
   const notify = useCallback((text: string, bad = false) => {
     setToast({ text, bad });

@@ -7,7 +7,6 @@
 //! that header so it never exposes the real mailbox; the X-SimpleLogin-Original-*
 //! copies are deliberately ignored.
 
-use crate::imap_client::tls_connector;
 use crate::model::{Account, Target, UnsubscribeResult};
 use crate::db;
 use anyhow::{anyhow, Context, Result};
@@ -15,15 +14,21 @@ use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{Message, SmtpTransport, Transport};
 use rusqlite::{params, Connection};
-use std::sync::Arc;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use std::time::Duration;
 
 pub fn http_agent() -> Result<ureq::Agent> {
-    Ok(ureq::AgentBuilder::new()
-        .tls_connector(Arc::new(tls_connector(false)?))
-        .timeout(Duration::from_secs(25))
+    // The operating system's TLS stack and certificate store, like the mail connections.
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
+    Ok(ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(Duration::from_secs(25)))
         .user_agent(concat!("AliasSweep/", env!("CARGO_PKG_VERSION")))
-        .build())
+        .build()
+        .into())
 }
 
 fn one_click(url: &str) -> Result<()> {
@@ -32,10 +37,10 @@ fn one_click(url: &str) -> Result<()> {
     }
     http_agent()?
         .post(url)
-        .set("Content-Type", "application/x-www-form-urlencoded")
-        .send_string("List-Unsubscribe=One-Click")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .send("List-Unsubscribe=One-Click")
         .map_err(|e| match e {
-            ureq::Error::Status(code, _) => anyhow!("the sender's server answered {code}"),
+            ureq::Error::StatusCode(code) => anyhow!("the sender's server answered {code}"),
             other => anyhow!("{other}"),
         })?;
     Ok(())

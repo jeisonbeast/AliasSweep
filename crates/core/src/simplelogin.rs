@@ -28,9 +28,9 @@ struct Toggled {
 
 fn api_error(e: ureq::Error) -> anyhow::Error {
     match e {
-        ureq::Error::Status(401, _) => anyhow!("SimpleLogin rejected the API key."),
-        ureq::Error::Status(429, _) => anyhow!("SimpleLogin is rate-limiting requests. Try again in a minute."),
-        ureq::Error::Status(code, _) => anyhow!("SimpleLogin answered with an error ({code})."),
+        ureq::Error::StatusCode(401) => anyhow!("SimpleLogin rejected the API key."),
+        ureq::Error::StatusCode(429) => anyhow!("SimpleLogin is rate-limiting requests. Try again in a minute."),
+        ureq::Error::StatusCode(code) => anyhow!("SimpleLogin answered with an error ({code})."),
         other => anyhow!("Couldn't reach SimpleLogin: {other}"),
     }
 }
@@ -71,10 +71,10 @@ pub fn delete_instance(conn: &Connection, id: i64) -> Result<()> {
 pub fn check_key(base_url: &str, api_key: &str) -> Result<String> {
     let v: serde_json::Value = http_agent()?
         .get(&format!("{}/api/user_info", base(base_url)))
-        .set("Authentication", api_key)
+        .header("Authentication", api_key)
         .call()
         .map_err(api_error)?
-        .into_json()?;
+        .body_mut().read_json()?;
     Ok(v.get("email").and_then(|e| e.as_str()).unwrap_or("").to_string())
 }
 
@@ -86,10 +86,10 @@ pub fn sync_aliases(conn: &mut Connection, instance_id: i64, api_key: &str, step
     for page in 0.. {
         let res: AliasPage = agent
             .get(&format!("{base_url}/api/v2/aliases?page_id={page}"))
-            .set("Authentication", api_key)
+            .header("Authentication", api_key)
             .call()
             .map_err(api_error)?
-            .into_json()?;
+            .body_mut().read_json()?;
         if res.aliases.is_empty() {
             break;
         }
@@ -131,18 +131,19 @@ pub fn set_alias_enabled(
     // The API only offers "toggle", so read the current state first.
     let current: ApiAlias = agent
         .get(&format!("{base_url}/api/aliases/{alias_id}"))
-        .set("Authentication", &key)
+        .header("Authentication", &key)
         .call()
         .map_err(api_error)?
-        .into_json()?;
+        .body_mut().read_json()?;
     let mut state = current.enabled;
     if state != enabled {
         let t: Toggled = agent
             .post(&format!("{base_url}/api/aliases/{alias_id}/toggle"))
-            .set("Authentication", &key)
-            .call()
+            .header("Authentication", &key)
+            .send_empty()
             .map_err(api_error)?
-            .into_json()?;
+            .body_mut()
+            .read_json()?;
         state = t.enabled;
     }
     conn.execute(
