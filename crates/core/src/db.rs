@@ -116,11 +116,23 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
         .exists(params![table, column])?)
 }
 
+/// A plain connection for everyday reads and writes. It changes nothing in the
+/// file, so any number of these can be opened at the same moment (the window
+/// asks for several lists at once when it loads).
+pub fn connect(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(conn)
+}
+
+/// Opens the database and brings its layout up to date. Call once when the app
+/// starts; use `connect` afterwards.
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.busy_timeout(std::time::Duration::from_secs(15))?;
     conn.execute_batch(SCHEMA)?;
     // Added after 0.1.0: when each SimpleLogin alias was last seen in a refresh.
     if !has_column(&conn, "sl_aliases", "seen_at")? {

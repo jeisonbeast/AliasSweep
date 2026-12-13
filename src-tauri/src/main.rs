@@ -66,7 +66,7 @@ fn sl_key(id: i64) -> aliassweep_core::Result<String> {
 #[tauri::command]
 async fn list_accounts(state: State<'_, AppState>) -> CmdResult<Vec<Account>> {
     let path = state.db_path.clone();
-    run(move || db::list_accounts(&db::open(&path)?)).await
+    run(move || db::list_accounts(&db::connect(&path)?)).await
 }
 
 /// Verifies the sign-in before anything is saved. `password` may be omitted
@@ -81,7 +81,7 @@ async fn save_account(state: State<'_, AppState>, account: Account, password: Op
             None => return Err(aliassweep_core::Error::msg("Enter the password for this account.")),
         };
         sync::test_connection(&account, &password)?;
-        let conn = db::open(&path)?;
+        let conn = db::connect(&path)?;
         let id = db::save_account(&conn, &account)?;
         set_secret("account", id, &password)?;
         Ok(id)
@@ -93,7 +93,7 @@ async fn save_account(state: State<'_, AppState>, account: Account, password: Op
 async fn delete_account(state: State<'_, AppState>, account_id: i64) -> CmdResult<()> {
     let path = state.db_path.clone();
     run(move || {
-        db::delete_account(&db::open(&path)?, account_id)?;
+        db::delete_account(&db::connect(&path)?, account_id)?;
         forget_secret("account", account_id);
         Ok(())
     })
@@ -103,20 +103,20 @@ async fn delete_account(state: State<'_, AppState>, account_id: i64) -> CmdResul
 #[tauri::command]
 async fn list_folders(state: State<'_, AppState>, account_id: i64) -> CmdResult<Vec<Folder>> {
     let path = state.db_path.clone();
-    run(move || db::list_folders(&db::open(&path)?, account_id)).await
+    run(move || db::list_folders(&db::connect(&path)?, account_id)).await
 }
 
 #[tauri::command]
 async fn set_folder_enabled(state: State<'_, AppState>, folder_id: i64, enabled: bool) -> CmdResult<()> {
     let path = state.db_path.clone();
-    run(move || db::set_folder_enabled(&db::open(&path)?, folder_id, enabled)).await
+    run(move || db::set_folder_enabled(&db::connect(&path)?, folder_id, enabled)).await
 }
 
 #[tauri::command]
 async fn sync_account(app: AppHandle, state: State<'_, AppState>, account_id: i64) -> CmdResult<sync::SyncSummary> {
     let path = state.db_path.clone();
     run(move || {
-        let mut conn = db::open(&path)?;
+        let mut conn = db::connect(&path)?;
         let account = db::get_account(&conn, account_id)?;
         let password = account_password(account_id)?;
         sync::sync_account(&mut conn, &account, &password, &|p| {
@@ -131,25 +131,25 @@ async fn sync_account(app: AppHandle, state: State<'_, AppState>, account_id: i6
 #[tauri::command]
 async fn stats(state: State<'_, AppState>, account_id: Option<i64>) -> CmdResult<Stats> {
     let path = state.db_path.clone();
-    run(move || db::stats(&db::open(&path)?, account_id)).await
+    run(move || db::stats(&db::connect(&path)?, account_id)).await
 }
 
 #[tauri::command]
 async fn activity(state: State<'_, AppState>) -> CmdResult<Activity> {
     let path = state.db_path.clone();
-    run(move || db::activity(&db::open(&path)?)).await
+    run(move || db::activity(&db::connect(&path)?)).await
 }
 
 #[tauri::command]
 async fn list_services(state: State<'_, AppState>, account_id: Option<i64>, search: String) -> CmdResult<Vec<ServiceSummary>> {
     let path = state.db_path.clone();
-    run(move || db::list_services(&db::open(&path)?, account_id, &search)).await
+    run(move || db::list_services(&db::connect(&path)?, account_id, &search)).await
 }
 
 #[tauri::command]
 async fn service_detail(state: State<'_, AppState>, account_id: Option<i64>, domain: String) -> CmdResult<ServiceDetail> {
     let path = state.db_path.clone();
-    run(move || db::service_detail(&db::open(&path)?, account_id, &domain)).await
+    run(move || db::service_detail(&db::connect(&path)?, account_id, &domain)).await
 }
 
 #[tauri::command]
@@ -160,19 +160,19 @@ async fn list_messages(
     alias: Option<String>,
 ) -> CmdResult<Vec<MessageRow>> {
     let path = state.db_path.clone();
-    run(move || db::list_messages(&db::open(&path)?, account_id, domain.as_deref(), alias.as_deref(), 500)).await
+    run(move || db::list_messages(&db::connect(&path)?, account_id, domain.as_deref(), alias.as_deref(), 500)).await
 }
 
 #[tauri::command]
 async fn list_aliases(state: State<'_, AppState>, account_id: Option<i64>, search: String) -> CmdResult<Vec<AliasSummary>> {
     let path = state.db_path.clone();
-    run(move || db::list_aliases(&db::open(&path)?, account_id, &search)).await
+    run(move || db::list_aliases(&db::connect(&path)?, account_id, &search)).await
 }
 
 #[tauri::command]
 async fn alias_detail(state: State<'_, AppState>, account_id: Option<i64>, alias: String) -> CmdResult<AliasDetail> {
     let path = state.db_path.clone();
-    run(move || db::alias_detail(&db::open(&path)?, account_id, &alias)).await
+    run(move || db::alias_detail(&db::connect(&path)?, account_id, &alias)).await
 }
 
 // ---------- organising services ----------
@@ -180,13 +180,13 @@ async fn alias_detail(state: State<'_, AppState>, account_id: Option<i64>, alias
 #[tauri::command]
 async fn set_mark(state: State<'_, AppState>, services: Vec<String>, mark: Option<String>) -> CmdResult<()> {
     let path = state.db_path.clone();
-    run(move || db::set_mark(&db::open(&path)?, &services, mark.as_deref())).await
+    run(move || db::set_mark(&db::connect(&path)?, &services, mark.as_deref())).await
 }
 
 #[tauri::command]
 async fn rename_service(state: State<'_, AppState>, service: String, name: String) -> CmdResult<()> {
     let path = state.db_path.clone();
-    run(move || db::rename_service(&db::open(&path)?, &service, &name)).await
+    run(move || db::rename_service(&db::connect(&path)?, &service, &name)).await
 }
 
 #[tauri::command]
@@ -197,19 +197,19 @@ async fn merge_services(
     name: Option<String>,
 ) -> CmdResult<()> {
     let path = state.db_path.clone();
-    run(move || db::merge_services(&mut db::open(&path)?, &sources, &target, name.as_deref())).await
+    run(move || db::merge_services(&mut db::connect(&path)?, &sources, &target, name.as_deref())).await
 }
 
 #[tauri::command]
 async fn separate_service(state: State<'_, AppState>, source: String) -> CmdResult<()> {
     let path = state.db_path.clone();
-    run(move || db::separate_service(&db::open(&path)?, &source)).await
+    run(move || db::separate_service(&db::connect(&path)?, &source)).await
 }
 
 #[tauri::command]
 async fn split_domain(state: State<'_, AppState>, domain: String, on: bool) -> CmdResult<()> {
     let path = state.db_path.clone();
-    run(move || db::split_domain(&mut db::open(&path)?, &domain, on)).await
+    run(move || db::split_domain(&mut db::connect(&path)?, &domain, on)).await
 }
 
 // ---------- actions ----------
@@ -224,7 +224,7 @@ async fn delete_mail(
 ) -> CmdResult<u64> {
     let path = state.db_path.clone();
     run(move || {
-        let mut conn = db::open(&path)?;
+        let mut conn = db::connect(&path)?;
         actions::delete(&mut conn, account_id, &targets, &message_ids, &account_password, &|p| {
             let _ = app.emit("progress", p);
         })
@@ -241,7 +241,7 @@ async fn unsubscribe(
 ) -> CmdResult<Vec<UnsubscribeResult>> {
     let path = state.db_path.clone();
     run(move || {
-        let conn = db::open(&path)?;
+        let conn = db::connect(&path)?;
         unsub::unsubscribe(&conn, account_id, &targets, &account_password, &|done, total| {
             let _ = app.emit(
                 "progress",
@@ -267,7 +267,7 @@ async fn open_url(url: String) -> CmdResult<()> {
 #[tauri::command]
 async fn sl_list(state: State<'_, AppState>) -> CmdResult<Vec<SlInstance>> {
     let path = state.db_path.clone();
-    run(move || simplelogin::list_instances(&db::open(&path)?)).await
+    run(move || simplelogin::list_instances(&db::connect(&path)?)).await
 }
 
 #[tauri::command]
@@ -280,7 +280,7 @@ async fn sl_save(state: State<'_, AppState>, instance: SlInstance, api_key: Opti
             None => return Err(aliassweep_core::Error::msg("Paste an API key from your alias service.")),
         };
         simplelogin::check_key(&instance.kind, &instance.base_url, &key)?;
-        let id = simplelogin::save_instance(&db::open(&path)?, &instance)?;
+        let id = simplelogin::save_instance(&db::connect(&path)?, &instance)?;
         set_secret("simplelogin", id, &key)?;
         Ok(id)
     })
@@ -291,7 +291,7 @@ async fn sl_save(state: State<'_, AppState>, instance: SlInstance, api_key: Opti
 async fn sl_delete(state: State<'_, AppState>, instance_id: i64) -> CmdResult<()> {
     let path = state.db_path.clone();
     run(move || {
-        simplelogin::delete_instance(&db::open(&path)?, instance_id)?;
+        simplelogin::delete_instance(&db::connect(&path)?, instance_id)?;
         forget_secret("simplelogin", instance_id);
         Ok(())
     })
@@ -302,7 +302,7 @@ async fn sl_delete(state: State<'_, AppState>, instance_id: i64) -> CmdResult<()
 async fn sl_sync(app: AppHandle, state: State<'_, AppState>, instance_id: i64) -> CmdResult<u64> {
     let path = state.db_path.clone();
     run(move || {
-        let mut conn = db::open(&path)?;
+        let mut conn = db::connect(&path)?;
         let key = sl_key(instance_id)?;
         simplelogin::sync_aliases(&mut conn, instance_id, &key, &|done, total| {
             let _ = app.emit(
@@ -317,7 +317,7 @@ async fn sl_sync(app: AppHandle, state: State<'_, AppState>, instance_id: i64) -
 #[tauri::command]
 async fn sl_set_alias(state: State<'_, AppState>, email: String, enabled: bool) -> CmdResult<bool> {
     let path = state.db_path.clone();
-    run(move || simplelogin::set_alias_enabled(&db::open(&path)?, &email, enabled, &sl_key)).await
+    run(move || simplelogin::set_alias_enabled(&db::connect(&path)?, &email, enabled, &sl_key)).await
 }
 
 // ---------- updates from GitHub releases ----------
@@ -390,7 +390,7 @@ async fn sl_set_aliases(
 ) -> CmdResult<simplelogin::SwitchResult> {
     let path = state.db_path.clone();
     run(move || {
-        simplelogin::set_aliases_enabled(&db::open(&path)?, account_id, &targets, enabled, &sl_key, &|done, total| {
+        simplelogin::set_aliases_enabled(&db::connect(&path)?, account_id, &targets, enabled, &sl_key, &|done, total| {
             let _ = app.emit(
                 "progress",
                 Progress { account_id: 0, phase: "switch".into(), folder: String::new(), done, total },
@@ -403,7 +403,7 @@ async fn sl_set_aliases(
 #[tauri::command]
 async fn sl_block_sender(state: State<'_, AppState>, service: String, alias: String, blocked: bool) -> CmdResult<u64> {
     let path = state.db_path.clone();
-    run(move || simplelogin::set_sender_blocked(&db::open(&path)?, &service, &alias, blocked, &sl_key)).await
+    run(move || simplelogin::set_sender_blocked(&db::connect(&path)?, &service, &alias, blocked, &sl_key)).await
 }
 
 fn main() {

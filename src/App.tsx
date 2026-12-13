@@ -69,7 +69,18 @@ export default function App() {
     return acc;
   }, []);
 
-  useEffect(() => { loadSetup().catch((e) => notify(errorText(e), true)); }, []);
+  useEffect(() => {
+    let live = true;
+    const attempt = (tries: number) => {
+      loadSetup().catch((e) => {
+        if (!live) return;
+        if (tries > 0) window.setTimeout(() => attempt(tries - 1), 500);
+        else { setAccounts([]); notify(`Couldn't open your data: ${errorText(e)}`, true); }
+      });
+    };
+    attempt(3);
+    return () => { live = false; };
+  }, []);
   useEffect(() => onProgress(setProgress), []);
 
   // Look for a newer release once at launch. A failed check stays quiet.
@@ -79,9 +90,20 @@ export default function App() {
   }, []);
 
   // Reload the lists when the mailbox or search changes (search is debounced).
+  // A failed load is tried again a few times before it is reported, so a busy
+  // moment never leaves the window empty.
   useEffect(() => {
-    const t = window.setTimeout(() => loadList().catch((e) => notify(errorText(e), true)), search ? 180 : 0);
-    return () => window.clearTimeout(t);
+    let live = true;
+    let timer = 0;
+    const attempt = (tries: number) => {
+      loadList().catch((e) => {
+        if (!live) return;
+        if (tries > 0) timer = window.setTimeout(() => attempt(tries - 1), 500);
+        else notify(`Couldn't load your mail list: ${errorText(e)}`, true);
+      });
+    };
+    timer = window.setTimeout(() => attempt(3), search ? 180 : 0);
+    return () => { live = false; window.clearTimeout(timer); };
   }, [loadList]);
 
   // Keep the detail pane in step with the list.
