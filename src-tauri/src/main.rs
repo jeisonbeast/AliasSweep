@@ -1,0 +1,299 @@
+// Hide the console window on Windows release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use aliassweep_core::model::*;
+use aliassweep_core::{actions, db, simplelogin, sync, unsubscribe as unsub};
+use std::path::PathBuf;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+struct AppState {
+    db_path: PathBuf,
+}
+
+type CmdResult<T> = Result<T, String>;
+
+/// Mail and database work blocks, so it runs off the UI thread.
+async fn run<T, F>(f: F) -> CmdResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> aliassweep_core::Result<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+// ---------- secrets: the operating system keychain ----------
+
+const KEYCHAIN_SERVICE: &str = "AliasSweep";
+
+fn secret_entry(kind: &str, id: i64) -> aliassweep_core::Result<keyring::Entry> {
+    Ok(keyring::Entry::new(KEYCHAIN_SERVICE, &format!("{kind}:{id}"))?)
+}
+
+fn get_secret(kind: &str, id: i64) -> aliassweep_core::Result<String> {
+    secret_entry(kind, id)?.get_password().map_err(|e| {
+        aliassweep_core::Error::msg(format!(
+            "The saved password is missing from your system keychain ({e}). Open the account and enter it again."
+        ))
+    })
+}
+
+fn set_secret(kind: &str, id: i64, value: &str) -> aliassweep_core::Result<()> {
+    secret_entry(kind, id)?.set_password(value).map_err(|e| {
+        aliassweep_core::Error::msg(format!("Couldn't save to your system keychain: {e}"))
+    })
+}
+
+fn forget_secret(kind: &str, id: i64) {
+    if let Ok(entry) = secret_entry(kind, id) {
+        let _ = entry.delete_credential();
+    }
+}
+
+fn account_password(id: i64) -> aliassweep_core::Result<String> {
+    get_secret("account", id)
+}
+
+fn sl_key(id: i64) -> aliassweep_core::Result<String> {
+    get_secret("simplelogin", id)
+}
+
+// ---------- accounts ----------
+
+#[tauri::command]
+async fn list_accounts(state: State<'_, AppState>) -> CmdResult<Vec<Account>> {
+    let path = state.db_path.clone();
+    run(move || db::list_accounts(&db::open(&path)?)).await
+}
+
+/// Verifies the sign-in before anything is saved. `password` may be omitted
+/// when editing an account to keep the stored one.
+#[tauri::command]
+async fn save_account(state: State<'_, AppState>, account: Account, password: Option<String>) -> CmdResult<i64> {
+    let path = state.db_path.clone();
+    run(move || {
+        let password = match password.filter(|p| !p.is_empty()) {
+            Some(p) => p,
+            None if account.id != 0 => account_password(account.id)?,
+            None => return Err(aliassweep_core::Error::msg("Enter the password for this account.")),
+        };
+        sync::test_connection(&account, &password)?;
+        let conn = db::open(&path)?;
+        let id = db::save_account(&conn, &account)?;
+        set_secret("account", id, &password)?;
+        Ok(id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_account(state: State<'_, AppState>, account_id: i64) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || {
+        db::delete_account(&db::open(&path)?, account_id)?;
+        forget_secret("account", account_id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_folders(state: State<'_, AppState>, account_id: i64) -> CmdResult<Vec<Folder>> {
+    let path = state.db_path.clone();
+    run(move || db::list_folders(&db::open(&path)?, account_id)).await
+}
+
+#[tauri::command]
+async fn set_folder_enabled(state: State<'_, AppState>, folder_id: i64, enabled: bool) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || db::set_folder_enabled(&db::open(&path)?, folder_id, enabled)).await
+}
+
+#[tauri::command]
+async fn sync_account(app: AppHandle, state: State<'_, AppState>, account_id: i64) -> CmdResult<sync::SyncSummary> {
+    let path = state.db_path.clone();
+    run(move || {
+        let mut conn = db::open(&path)?;
+        let account = db::get_account(&conn, account_id)?;
+        let password = account_password(account_id)?;
+        sync::sync_account(&mut conn, &account, &password, &|p| {
+            let _ = app.emit("progress", p);
+        })
+    })
+    .await
+}
+
+// ---------- browsing ----------
+
+#[tauri::command]
+async fn stats(state: State<'_, AppState>, account_id: Option<i64>) -> CmdResult<Stats> {
+    let path = state.db_path.clone();
+    run(move || db::stats(&db::open(&path)?, account_id)).await
+}
+
+#[tauri::command]
+async fn list_services(state: State<'_, AppState>, account_id: Option<i64>, search: String) -> CmdResult<Vec<ServiceSummary>> {
+    let path = state.db_path.clone();
+    run(move || db::list_services(&db::open(&path)?, account_id, &search)).await
+}
+
+#[tauri::command]
+async fn service_detail(state: State<'_, AppState>, account_id: Option<i64>, domain: String) -> CmdResult<ServiceDetail> {
+    let path = state.db_path.clone();
+    run(move || db::service_detail(&db::open(&path)?, account_id, &domain)).await
+}
+
+#[tauri::command]
+async fn list_messages(
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    domain: String,
+    alias: Option<String>,
+) -> CmdResult<Vec<MessageRow>> {
+    let path = state.db_path.clone();
+    run(move || db::list_messages(&db::open(&path)?, account_id, &domain, alias.as_deref(), 500)).await
+}
+
+// ---------- actions ----------
+
+#[tauri::command]
+async fn delete_mail(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    targets: Vec<Target>,
+    message_ids: Vec<i64>,
+) -> CmdResult<u64> {
+    let path = state.db_path.clone();
+    run(move || {
+        let mut conn = db::open(&path)?;
+        actions::delete(&mut conn, account_id, &targets, &message_ids, &account_password, &|p| {
+            let _ = app.emit("progress", p);
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn unsubscribe(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    targets: Vec<Target>,
+) -> CmdResult<Vec<UnsubscribeResult>> {
+    let path = state.db_path.clone();
+    run(move || {
+        let conn = db::open(&path)?;
+        unsub::unsubscribe(&conn, account_id, &targets, &account_password, &|done, total| {
+            let _ = app.emit(
+                "progress",
+                Progress { account_id: 0, phase: "unsubscribe".into(), folder: String::new(), done, total },
+            );
+        })
+    })
+    .await
+}
+
+/// Opens an unsubscribe page in the default browser. Web links only.
+#[tauri::command]
+async fn open_url(url: String) -> CmdResult<()> {
+    let lower = url.to_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err("Only web links can be opened.".into());
+    }
+    open::that(url).map_err(|e| e.to_string())
+}
+
+// ---------- SimpleLogin ----------
+
+#[tauri::command]
+async fn sl_list(state: State<'_, AppState>) -> CmdResult<Vec<SlInstance>> {
+    let path = state.db_path.clone();
+    run(move || simplelogin::list_instances(&db::open(&path)?)).await
+}
+
+#[tauri::command]
+async fn sl_save(state: State<'_, AppState>, instance: SlInstance, api_key: Option<String>) -> CmdResult<i64> {
+    let path = state.db_path.clone();
+    run(move || {
+        let key = match api_key.filter(|k| !k.is_empty()) {
+            Some(k) => k,
+            None if instance.id != 0 => sl_key(instance.id)?,
+            None => return Err(aliassweep_core::Error::msg("Paste an API key from SimpleLogin.")),
+        };
+        simplelogin::check_key(&instance.base_url, &key)?;
+        let id = simplelogin::save_instance(&db::open(&path)?, &instance)?;
+        set_secret("simplelogin", id, &key)?;
+        Ok(id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sl_delete(state: State<'_, AppState>, instance_id: i64) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || {
+        simplelogin::delete_instance(&db::open(&path)?, instance_id)?;
+        forget_secret("simplelogin", instance_id);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sl_sync(app: AppHandle, state: State<'_, AppState>, instance_id: i64) -> CmdResult<u64> {
+    let path = state.db_path.clone();
+    run(move || {
+        let mut conn = db::open(&path)?;
+        let key = sl_key(instance_id)?;
+        simplelogin::sync_aliases(&mut conn, instance_id, &key, &|done| {
+            let _ = app.emit(
+                "progress",
+                Progress { account_id: 0, phase: "aliases".into(), folder: String::new(), done, total: 0 },
+            );
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sl_set_alias(state: State<'_, AppState>, email: String, enabled: bool) -> CmdResult<bool> {
+    let path = state.db_path.clone();
+    run(move || simplelogin::set_alias_enabled(&db::open(&path)?, &email, enabled, &sl_key)).await
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let db_path = dir.join("aliassweep.sqlite");
+            db::open(&db_path).map_err(|e| e.to_string())?;
+            app.manage(AppState { db_path });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_accounts,
+            save_account,
+            delete_account,
+            list_folders,
+            set_folder_enabled,
+            sync_account,
+            stats,
+            list_services,
+            service_detail,
+            list_messages,
+            delete_mail,
+            unsubscribe,
+            open_url,
+            sl_list,
+            sl_save,
+            sl_delete,
+            sl_sync,
+            sl_set_alias
+        ])
+        .run(tauri::generate_context!())
+        .expect("AliasSweep failed to start");
+}

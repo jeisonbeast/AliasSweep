@@ -1,0 +1,367 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { api, errorText } from "../lib/api";
+import type { Account, Folder, Security, SlInstance, UnsubscribeResult } from "../lib/types";
+import { day, n, plural } from "../lib/format";
+import { CloseIcon } from "./Icons";
+
+export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    ref.current?.querySelector<HTMLElement>("input, button.btn-primary, button.btn-danger")?.focus();
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal ${wide ? "modal-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+        <header className="modal-head">
+          <h2>{title}</h2>
+          <button className="icon-btn" onClick={onClose} aria-label="Close"><CloseIcon /></button>
+        </header>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ---------- mailbox ----------
+
+interface Preset {
+  id: string;
+  label: string;
+  hint: string;
+  values: Partial<Account>;
+}
+
+const PRESETS: Preset[] = [
+  {
+    id: "proton", label: "Proton Mail Bridge",
+    hint: "Open Proton Mail Bridge and copy the username and the Bridge password it shows for this mailbox. Your normal Proton password won't work here.",
+    values: { name: "Proton Mail", imapHost: "127.0.0.1", imapPort: 1143, imapSecurity: "starttls", smtpHost: "127.0.0.1", smtpPort: 1025, smtpSecurity: "starttls", acceptInvalidCerts: true },
+  },
+  {
+    id: "gmail", label: "Gmail",
+    hint: "Gmail needs an app password: Google Account, Security, 2-Step Verification, App passwords. IMAP must be on in Gmail settings.",
+    values: { name: "Gmail", imapHost: "imap.gmail.com", imapPort: 993, imapSecurity: "tls", smtpHost: "smtp.gmail.com", smtpPort: 465, smtpSecurity: "tls", acceptInvalidCerts: false },
+  },
+  {
+    id: "icloud", label: "iCloud",
+    hint: "Use an app-specific password from account.apple.com.",
+    values: { name: "iCloud", imapHost: "imap.mail.me.com", imapPort: 993, imapSecurity: "tls", smtpHost: "smtp.mail.me.com", smtpPort: 587, smtpSecurity: "starttls", acceptInvalidCerts: false },
+  },
+  {
+    id: "fastmail", label: "Fastmail",
+    hint: "Use an app password from Fastmail's Privacy and Security settings.",
+    values: { name: "Fastmail", imapHost: "imap.fastmail.com", imapPort: 993, imapSecurity: "tls", smtpHost: "smtp.fastmail.com", smtpPort: 465, smtpSecurity: "tls", acceptInvalidCerts: false },
+  },
+  { id: "other", label: "Other", hint: "Any mail service that offers IMAP works. Your provider's help pages list the server names.", values: { name: "" } },
+];
+
+const BLANK: Account = {
+  id: 0, name: "", email: "", username: "", imapHost: "", imapPort: 993, imapSecurity: "tls",
+  smtpHost: "", smtpPort: 465, smtpSecurity: "tls", acceptInvalidCerts: false,
+};
+
+const SECURITY: [Security, string][] = [["tls", "TLS"], ["starttls", "STARTTLS"], ["none", "None"]];
+
+export function AccountDialog({ account, onClose, onSaved, onRemoved }: {
+  account: Account | null;
+  onClose: () => void;
+  onSaved: (id: number, isNew: boolean) => void;
+  onRemoved: () => void;
+}) {
+  const editing = !!account;
+  const [preset, setPreset] = useState(editing ? "other" : "proton");
+  const [form, setForm] = useState<Account>(account ?? { ...BLANK, ...PRESETS[0].values });
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [advanced, setAdvanced] = useState(editing);
+  const set = (patch: Partial<Account>) => setForm((f) => ({ ...f, ...patch }));
+
+  useEffect(() => {
+    if (account) api.listFolders(account.id).then(setFolders).catch(() => {});
+  }, [account?.id]);
+
+  const pick = (p: Preset) => {
+    setPreset(p.id);
+    setForm((f) => ({ ...BLANK, email: f.email, username: f.username, ...p.values }));
+    setAdvanced(p.id === "other");
+  };
+
+  const save = async () => {
+    setError("");
+    if (!form.email.includes("@")) return setError("Enter the mailbox's email address.");
+    if (!form.imapHost) return setError("Enter the IMAP server.");
+    setBusy(true);
+    try {
+      const payload = { ...form, name: form.name || form.email, username: form.username || form.email };
+      const id = await api.saveAccount(payload, password || null);
+      onSaved(id, !editing);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!account) return;
+    await api.deleteAccount(account.id);
+    onRemoved();
+  };
+
+  const toggleFolder = async (f: Folder) => {
+    setFolders((list) => list.map((x) => (x.id === f.id ? { ...x, enabled: !f.enabled } : x)));
+    await api.setFolderEnabled(f.id, !f.enabled).catch(() => {});
+  };
+
+  const hint = PRESETS.find((p) => p.id === preset)?.hint;
+
+  return (
+    <Modal title={editing ? `${account!.name} settings` : "Add a mailbox"} onClose={onClose} wide={editing}>
+      <div className="modal-body">
+        {!editing && (
+          <div className="chips" role="group" aria-label="Mail service">
+            {PRESETS.map((p) => (
+              <button key={p.id} className={`chip ${preset === p.id ? "is-on" : ""}`} onClick={() => pick(p)}>{p.label}</button>
+            ))}
+          </div>
+        )}
+        {!editing && hint && <p className="hint">{hint}</p>}
+
+        <div className="grid2">
+          <Field label="Email address">
+            <input value={form.email} onChange={(e) => set({ email: e.target.value })} placeholder="you@example.com" autoComplete="off" spellCheck={false} />
+          </Field>
+          <Field label="Name shown in the sidebar">
+            <input value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Personal" />
+          </Field>
+          <Field label="Username">
+            <input value={form.username} onChange={(e) => set({ username: e.target.value })} placeholder="Same as email if left empty" autoComplete="off" spellCheck={false} />
+          </Field>
+          <Field label={editing ? "Password (leave empty to keep)" : "Password"}>
+            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="off" />
+          </Field>
+        </div>
+
+        <button className="link" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced}>
+          {advanced ? "Hide server settings" : "Server settings"}
+        </button>
+        {advanced && (
+          <div className="grid3">
+            <Field label="IMAP server"><input value={form.imapHost} onChange={(e) => set({ imapHost: e.target.value })} spellCheck={false} /></Field>
+            <Field label="Port"><input inputMode="numeric" value={form.imapPort} onChange={(e) => set({ imapPort: Number(e.target.value) || 0 })} /></Field>
+            <Field label="Security">
+              <select value={form.imapSecurity} onChange={(e) => set({ imapSecurity: e.target.value as Security })}>
+                {SECURITY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </Field>
+            <Field label="SMTP server (for unsubscribe emails)"><input value={form.smtpHost} onChange={(e) => set({ smtpHost: e.target.value })} spellCheck={false} /></Field>
+            <Field label="Port"><input inputMode="numeric" value={form.smtpPort} onChange={(e) => set({ smtpPort: Number(e.target.value) || 0 })} /></Field>
+            <Field label="Security">
+              <select value={form.smtpSecurity} onChange={(e) => set({ smtpSecurity: e.target.value as Security })}>
+                {SECURITY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </Field>
+            <label className="checkline span3">
+              <input type="checkbox" checked={form.acceptInvalidCerts} onChange={(e) => set({ acceptInvalidCerts: e.target.checked })} />
+              Accept a self-signed certificate (needed for Proton Mail Bridge; leave off otherwise)
+            </label>
+          </div>
+        )}
+
+        {editing && folders.length > 0 && (
+          <>
+            <h3 className="sub-title">Folders to scan</h3>
+            <ul className="folders">
+              {folders.map((f) => (
+                <li key={f.id}>
+                  <label className="checkline">
+                    <input type="checkbox" checked={f.enabled} onChange={() => toggleFolder(f)} />
+                    <span className="folder-name">{f.name}</span>
+                    {f.enabled && f.messages > 0 && <span className="folder-count">{n(f.messages)}</span>}
+                  </label>
+                </li>
+              ))}
+            </ul>
+            <p className="hint">Changes apply the next time you check for new mail.</p>
+          </>
+        )}
+
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+      <footer className="modal-foot">
+        {editing && <button className="btn btn-danger btn-left" onClick={remove} disabled={busy}>Remove mailbox</button>}
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" onClick={save} disabled={busy}>
+          {busy ? "Signing in" : editing ? "Save changes" : "Add mailbox"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+// ---------- SimpleLogin ----------
+
+export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: {
+  instances: SlInstance[];
+  onClose: () => void;
+  onChanged: () => void;
+  onRefresh: (id: number) => Promise<void>;
+}) {
+  const [name, setName] = useState(instances.length ? "Self-hosted" : "SimpleLogin");
+  const [baseUrl, setBaseUrl] = useState(instances.length ? "" : "https://app.simplelogin.io");
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const add = async () => {
+    setError("");
+    if (!/^https?:\/\//i.test(baseUrl)) return setError("Enter the address of your SimpleLogin, starting with https://");
+    setBusy(true);
+    try {
+      const id = await api.slSave({ id: 0, name: name || "SimpleLogin", baseUrl, aliases: 0 }, key);
+      setKey("");
+      onChanged();
+      await onRefresh(id);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="SimpleLogin" onClose={onClose} wide>
+      <div className="modal-body">
+        <p className="hint">
+          Linking is optional. With it, AliasSweep shows which aliases are on or off and can turn an alias off,
+          which stops mail to it for good. Both simplelogin.io and self-hosted servers work.
+        </p>
+        {instances.length > 0 && (
+          <ul className="instances">
+            {instances.map((i) => (
+              <li key={i.id}>
+                <div>
+                  <strong>{i.name}</strong>
+                  <span>{i.baseUrl}</span>
+                  <span>{plural(i.aliases, "alias", "aliases")}{i.lastSync ? `, refreshed ${day(i.lastSync, true)}` : ""}</span>
+                </div>
+                <button className="btn btn-small" disabled={busy} onClick={async () => { setBusy(true); await onRefresh(i.id).catch((e) => setError(errorText(e))); setBusy(false); }}>
+                  Refresh aliases
+                </button>
+                <button className="btn btn-small btn-danger" disabled={busy} onClick={async () => { await api.slDelete(i.id); onChanged(); }}>
+                  Unlink
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <h3 className="sub-title">{instances.length ? "Link another" : "Link an account"}</h3>
+        <div className="grid2">
+          <Field label="Name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          <Field label="Server address"><input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://sl.yourdomain.com" spellCheck={false} /></Field>
+          <label className="field span2">
+            <span>API key (SimpleLogin, Settings, API Keys)</span>
+            <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />
+          </label>
+        </div>
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+      <footer className="modal-foot">
+        <button className="btn" onClick={onClose}>Done</button>
+        <button className="btn btn-primary" onClick={add} disabled={busy || !key}>{busy ? "Working" : "Link account"}</button>
+      </footer>
+    </Modal>
+  );
+}
+
+// ---------- confirmations and results ----------
+
+export function ConfirmDelete({ label, emails, onClose, onConfirm }: { label: string; emails: number; onClose: () => void; onConfirm: () => void }) {
+  return (
+    <Modal title={`Move ${plural(emails, "email")} to Trash?`} onClose={onClose}>
+      <div className="modal-body">
+        <p>Everything from <strong>{label}</strong> moves to the Trash folder of its mailbox. You can still restore it from there in your mail app.</p>
+      </div>
+      <footer className="modal-foot">
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn btn-danger btn-solid" onClick={onConfirm}>Move to Trash</button>
+      </footer>
+    </Modal>
+  );
+}
+
+export function ConfirmUnsubscribe({ label, aliases, onClose, onConfirm }: {
+  label: string; aliases: number; onClose: () => void; onConfirm: (alsoDelete: boolean) => void;
+}) {
+  const [alsoDelete, setAlsoDelete] = useState(false);
+  return (
+    <Modal title={`Unsubscribe from ${label}?`} onClose={onClose}>
+      <div className="modal-body">
+        <p>
+          {aliases > 1 ? `Each of the ${n(aliases)} aliases is unsubscribed separately. ` : ""}
+          AliasSweep uses the sender's own unsubscribe option: one click where they offer it, otherwise an
+          unsubscribe email from your mailbox, otherwise a link for you to open.
+        </p>
+        <label className="checkline">
+          <input type="checkbox" checked={alsoDelete} onChange={(e) => setAlsoDelete(e.target.checked)} />
+          Also move their emails to Trash
+        </label>
+      </div>
+      <footer className="modal-foot">
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn btn-primary" onClick={() => onConfirm(alsoDelete)}>Unsubscribe</button>
+      </footer>
+    </Modal>
+  );
+}
+
+const STATUS_LABEL: Record<UnsubscribeResult["status"], string> = {
+  done: "Unsubscribed", sent: "Email sent", open: "Needs your browser", none: "No option offered", failed: "Didn't work",
+};
+
+export function ResultsDialog({ results, onClose }: { results: UnsubscribeResult[]; onClose: () => void }) {
+  const ok = results.filter((r) => r.status === "done" || r.status === "sent").length;
+  const manual = results.filter((r) => r.status === "open");
+  return (
+    <Modal title={`Unsubscribed ${n(ok)} of ${n(results.length)}`} onClose={onClose} wide>
+      <div className="modal-body">
+        {manual.length > 0 && (
+          <p className="hint">{plural(manual.length, "sender")} only {manual.length === 1 ? "offers" : "offer"} a web page. Open each link to finish.</p>
+        )}
+        <ul className="results">
+          {results.map((r) => (
+            <li key={r.domain + r.alias} className={`result result-${r.status}`}>
+              <span className="result-dot" aria-hidden="true" />
+              <div>
+                <strong>{r.alias}</strong>
+                <span>{r.domain}: {r.detail}</span>
+              </div>
+              {r.url ? (
+                <button className="btn btn-small" onClick={() => api.openUrl(r.url!)}>Open link</button>
+              ) : (
+                <span className="result-label">{STATUS_LABEL[r.status]}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <footer className="modal-foot">
+        <button className="btn btn-primary" onClick={onClose}>Done</button>
+      </footer>
+    </Modal>
+  );
+}
