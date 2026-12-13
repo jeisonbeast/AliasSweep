@@ -178,7 +178,6 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   },
   service_detail: async ({ domain }): Promise<ServiceDetail> => {
     const list = pairs.filter((p) => p.domain === domain).sort((a, b) => b.messages - a.messages);
-    if (!list.length) throw "That service has no mail left.";
     return {
       domain, name: nameOf(domain), customName: names.has(domain), messages: sum(list), mark: marks.get(domain) ?? null,
       senders: [`no-reply@${domain}`, `news@mail.${domain}`], merged: merged.get(domain) ?? [], isSplit: domain.includes("@"),
@@ -200,7 +199,6 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   },
   alias_detail: async ({ alias }): Promise<AliasDetail> => {
     const list = pairs.filter((p) => p.alias === alias).sort((a, b) => b.messages - a.messages);
-    if (!list.length) throw "That alias has no mail left.";
     return {
       alias, mark: aliasDone.has(alias) ? "done" : null,
       messages: sum(list), slEnabled: list[0].slEnabled, slNote: list[0].slNote,
@@ -284,7 +282,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   cancel_task: async ({ taskId }) => { stopped.add(taskId); },
   set_pending: async () => undefined,
   quit: async () => undefined,
-  app_version: async () => "0.7.0",
+  app_version: async () => "0.7.1-beta.1",
   // Set ?update in the address bar to preview the update card with notes.
   check_update: async () => (location.search.includes("update")
     ? { version: "0.8.0", notes: "- Stop button for the task in progress.\n- A scan shows which folder it is on, so there is\n  always something to see.\n- Tidier sidebar footer." }

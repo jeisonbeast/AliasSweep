@@ -92,6 +92,11 @@ fn refresh_folders(s: &mut MailSession, conn: &Connection, account_id: i64) -> R
         )?;
         seen.push(name);
     }
+    // An empty answer is a server hiccup, not a mailbox with no folders. Stop
+    // here instead of forgetting every folder and the mail read from it.
+    if seen.is_empty() {
+        anyhow::bail!("The mail server didn't list any folders. Try again in a moment.");
+    }
     let mut st = conn.prepare("SELECT id, name FROM folders WHERE account_id=?")?;
     let existing: Vec<(i64, String)> =
         st.query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;

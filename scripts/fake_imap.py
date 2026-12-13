@@ -32,6 +32,7 @@ for i in range(1, 6):
     BOXES["Archive"][i] = msg(100 + i, "Netflix", "Netflix <info@mailer.netflix.com>", "netflix0@alias.test", UNSUB)
 NEXT = {"Trash": 1}
 LOCK = threading.Lock()
+DROPS = {"left": 2}
 MOVE_DELAY = float(os.environ.get("FAKE_IMAP_MOVE_DELAY_MS", "0")) / 1000
 # FAKE_IMAP_EXTRA=6000 adds that many more messages to the inbox, for timing runs.
 for i in range(1000, 1000 + int(os.environ.get("FAKE_IMAP_EXTRA", "0"))):
@@ -61,6 +62,7 @@ class Handler(socketserver.StreamRequestHandler):
             self.secure()
         self.send("* OK fake IMAP ready\r\n")
         box = None
+        user = ""
         while True:
             raw = self.rfile.readline()
             if not raw:
@@ -77,7 +79,7 @@ class Handler(socketserver.StreamRequestHandler):
             if cmd.startswith("CAPABILITY"):
                 self.send("* CAPABILITY IMAP4rev1 MOVE UIDPLUS SPECIAL-USE\r\n")
             elif cmd.startswith("LOGIN"):
-                pass
+                user = rest.split(" ")[1].strip('"')
             elif cmd.startswith("LIST"):
                 self.send('* LIST (\\HasNoChildren) "/" "INBOX"\r\n')
                 self.send('* LIST (\\HasNoChildren \\Trash) "/" "Trash"\r\n')
@@ -103,6 +105,10 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd.startswith("UID MOVE"):
                 m = re.match(r"UID MOVE (\S+) (.+)", rest, re.I)
                 dest = m.group(2).strip('"')
+                # The user "flaky" loses the connection on the first two moves.
+                if user == "flaky" and DROPS["left"] > 0:
+                    DROPS["left"] -= 1
+                    return
                 moving = expand(m.group(1), list(BOXES[box]))
                 # Optional: pretend each message takes a moment, like a slow bridge.
                 time.sleep(MOVE_DELAY * len(moving))

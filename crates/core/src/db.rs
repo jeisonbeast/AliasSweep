@@ -134,6 +134,8 @@ pub fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // Safe with the write-ahead log, and much quicker when a scan saves thousands of rows.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
     Ok(conn)
 }
 
@@ -144,6 +146,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.execute_batch(SCHEMA)?;
     // Added after 0.1.0: when each SimpleLogin alias was last seen in a refresh.
     if !has_column(&conn, "sl_aliases", "seen_at")? {
@@ -162,7 +165,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     }
     conn.execute_batch(
         "UPDATE messages SET service=sender_domain WHERE service=''; \
-         CREATE INDEX IF NOT EXISTS idx_messages_service ON messages(service, alias);",
+         CREATE INDEX IF NOT EXISTS idx_messages_service ON messages(service, alias); \
+         CREATE INDEX IF NOT EXISTS idx_messages_dedup ON messages(dedup_key);",
     )?;
     // Added in 0.3.1: running totals. Unsubscribes made before then are still on
     // record, so start that total from them; earlier Trash moves were not counted.

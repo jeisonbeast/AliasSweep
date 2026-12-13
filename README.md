@@ -38,6 +38,8 @@ It runs on your own computer. macOS, Windows and Linux.
   drops out of the review list. Merge services when one company sends from
   several domains, rename them, or split a mailing platform's domain so each
   brand on it shows separately.
+- **Stays out of your way.** Arrow keys walk the list, finishing one service
+  opens the next, and a mark made by mistake has an Undo.
 - **Keeps a tally.** The sidebar counts the emails you have thrown away and the
   unsubscribes you have sent, with a rough estimate of the time that saved you.
 - **Or skips unsubscribing altogether.** When an alias belongs to a linked

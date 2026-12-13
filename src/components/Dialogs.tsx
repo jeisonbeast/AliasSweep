@@ -80,6 +80,7 @@ export function AccountDialog({ account, onClose, onSaved, onRemoved, onRescan }
   const [error, setError] = useState("");
   const [folders, setFolders] = useState<Folder[]>([]);
   const [advanced, setAdvanced] = useState(editing);
+  const [removing, setRemoving] = useState(false);
   const set = (patch: Partial<Account>) => setForm((f) => ({ ...f, ...patch }));
 
   useEffect(() => {
@@ -95,10 +96,14 @@ export function AccountDialog({ account, onClose, onSaved, onRemoved, onRescan }
   const save = async () => {
     setError("");
     if (!form.email.includes("@")) return setError("Enter the mailbox's email address.");
-    if (!form.imapHost) return setError("Enter the IMAP server.");
+    if (!form.imapHost.trim()) return setError("Enter the IMAP server.");
     setBusy(true);
     try {
-      const payload = { ...form, name: form.name || form.email, username: form.username || form.email };
+      const email = form.email.trim();
+      const payload = {
+        ...form, email, name: form.name.trim() || email, username: form.username.trim() || email,
+        imapHost: form.imapHost.trim(), smtpHost: form.smtpHost.trim(),
+      };
       const id = await api.saveAccount(payload, password || null);
       onSaved(id, !editing);
     } catch (e) {
@@ -110,8 +115,14 @@ export function AccountDialog({ account, onClose, onSaved, onRemoved, onRescan }
 
   const remove = async () => {
     if (!account) return;
-    await api.deleteAccount(account.id);
-    onRemoved();
+    // Ask once more: one stray click shouldn't drop a mailbox and everything scanned from it.
+    if (!removing) return setRemoving(true);
+    try {
+      await api.deleteAccount(account.id);
+      onRemoved();
+    } catch (e) {
+      setError(errorText(e));
+    }
   };
 
   const toggleFolder = async (f: Folder) => {
@@ -200,8 +211,18 @@ export function AccountDialog({ account, onClose, onSaved, onRemoved, onRescan }
 
         {error && <p className="error" role="alert">{error}</p>}
       </div>
+      {removing && (
+        <p className="notice notice-warn modal-alert" role="alert">
+          Remove {account!.name} from AliasSweep? Its saved password and what was scanned from it are forgotten.
+          Nothing in the mailbox itself is touched.
+        </p>
+      )}
       <footer className="modal-foot">
-        {editing && <button className="btn btn-danger btn-left" onClick={remove} disabled={busy}>Remove mailbox</button>}
+        {editing && (
+          <button className="btn btn-danger btn-left" onClick={remove} disabled={busy}>
+            {removing ? "Yes, remove it" : "Remove mailbox"}
+          </button>
+        )}
         <button className="btn" onClick={onClose}>Cancel</button>
         <button className="btn btn-primary" onClick={save} disabled={busy}>
           {busy ? "Signing in" : editing ? "Save changes" : "Add mailbox"}

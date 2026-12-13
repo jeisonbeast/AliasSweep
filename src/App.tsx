@@ -68,7 +68,7 @@ export default function App() {
   const dialogOpen = useRef(false);
   dialogOpen.current = dialog !== null;
   const [progress, setProgress] = useState<Progress | null>(null);
-  const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [toast, setToast] = useState<{ text: string; bad?: boolean; action?: { label: string; run: () => void } } | null>(null);
   const [version, setVersion] = useState(0);
   const [appVersion, setAppVersion] = useState("");
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
@@ -82,17 +82,22 @@ export default function App() {
     if (log.current.length > 400) log.current.splice(0, log.current.length - 400);
   }, []);
 
-  const notify = useCallback((text: string, bad = false) => {
+  const notify = useCallback((text: string, bad = false, action?: { label: string; run: () => void }) => {
     record(`${bad ? "ERROR" : "note"}: ${text}`);
-    setToast({ text, bad });
+    setToast({ text, bad, action });
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), bad ? 9000 : 4500);
+    toastTimer.current = window.setTimeout(() => setToast(null), bad ? 9000 : action ? 7000 : 4500);
   }, [record]);
 
+  // Lists can be asked for several times in quick succession (typing in the
+  // search box, a task finishing). Only the newest answer is shown.
+  const loadSeq = useRef(0);
   const loadList = useCallback(async () => {
+    const seq = ++loadSeq.current;
     const [list, byAlias, st, done] = await Promise.all([
       api.listServices(accountId, search), api.listAliases(accountId, search), api.stats(accountId), api.activity(),
     ]);
+    if (seq !== loadSeq.current) return;
     setActivity(done);
     setServices(list);
     setAliases(byAlias);
@@ -154,17 +159,35 @@ export default function App() {
     return () => { live = false; window.clearTimeout(timer); };
   }, [loadList]);
 
+  // What the list currently shows, in order (reported by the list pane), and
+  // where the open item last sat in it.
+  const visible = useRef<string[]>([]);
+  const lastIndex = useRef(-1);
+  const notePosition = (key: string | null) => {
+    const at = key ? visible.current.indexOf(key) : -1;
+    if (at >= 0) lastIndex.current = at;
+  };
+
   // Keep the detail pane in step with the list.
   useEffect(() => {
     let live = true;
     const gone = () => { if (live) { setServiceDetail(null); setAliasDetail(null); setSelected(null); } };
+    // The open item has no mail left (it was just moved to Trash): open
+    // whatever now sits in its place, so the clean-up carries on without a click.
+    const emptied = () => {
+      if (!live) return;
+      const keys = visible.current.filter((k) => k !== selected);
+      const next = lastIndex.current < 0 ? undefined : keys[Math.min(lastIndex.current, keys.length - 1)];
+      if (next) setSelected(next); else gone();
+    };
     if (!selected) { setServiceDetail(null); setAliasDetail(null); return; }
+    notePosition(selected);
     if (view === "services") {
       api.serviceDetail(accountId, selected)
-        .then((d) => { if (live) { if (d.aliases.length) setServiceDetail(d); else gone(); } }).catch(gone);
+        .then((d) => { if (live) { if (d.aliases.length) setServiceDetail(d); else emptied(); } }).catch(gone);
     } else {
       api.aliasDetail(accountId, selected)
-        .then((d) => { if (live) { if (d.services.length) setAliasDetail(d); else gone(); } }).catch(gone);
+        .then((d) => { if (live) { if (d.services.length) setAliasDetail(d); else emptied(); } }).catch(gone);
     }
     return () => { live = false; };
   }, [selected, view, accountId, version]);
@@ -460,9 +483,6 @@ export default function App() {
     }, "update");
   };
 
-  // What the list currently shows, in order (reported by the list pane).
-  const visible = useRef<string[]>([]);
-
   /** After the open item is marked, open the one that followed it, so cleaning up is one click per item. */
   const moveOn = (marked: string[]) => {
     if (!selected || !marked.includes(selected)) return;
@@ -473,21 +493,34 @@ export default function App() {
     setSelected(next ?? null);
   };
 
-  const markAliases = (list: string[], mark: "done" | null) =>
-    organise(async () => {
-      await api.setAliasMark(list, mark);
+  /** Marks, says so, and offers to take it back: a mark moves things out of sight, so a slip should be one click to fix. */
+  const applyMark = async (what: "service" | "alias", list: string[], mark: Mark) => {
+    const set = (m: Mark) => (what === "alias" ? api.setAliasMark(list, m ? "done" : null) : api.setMark(list, m));
+    const was = selected;
+    try {
+      await set(mark);
       setChecked(new Set());
-      if (mark) moveOn(list);
-    }, mark && list.length > 1 ? `Marked ${plural(list.length, "alias", "aliases")} done.` : undefined);
+      if (mark) {
+        moveOn(list);
+        const name = list.length > 1
+          ? plural(list.length, what, what === "alias" ? "aliases" : "services")
+          : what === "alias" ? list[0] : services.find((s) => s.domain === list[0])?.name ?? list[0];
+        notify(`${name} ${mark === "keep" ? "kept" : "marked done"}.`, false, {
+          label: "Undo",
+          run: () => organise(async () => {
+            await set(null);
+            if (was && list.includes(was)) setSelected(was);
+          }),
+        });
+      }
+    } catch (e) {
+      notify(errorText(e), true);
+    }
+    await loadList().catch(() => {});
+  };
 
-  const markServices = (list: string[], mark: Mark) =>
-    organise(async () => {
-      await api.setMark(list, mark);
-      setChecked(new Set());
-      if (mark) moveOn(list);
-    }, list.length < 2 ? undefined
-      : mark === "keep" ? `Kept ${plural(list.length, "service")}. Find them under "Kept".`
-      : mark === "done" ? `Marked ${plural(list.length, "service")} done.` : undefined);
+  const markAliases = (list: string[], mark: "done" | null) => applyMark("alias", list, mark);
+  const markServices = (list: string[], mark: Mark) => applyMark("service", list, mark);
 
   const isServices = view === "services";
   const checkedTargets = (): Target[] => [...checked].map((k) => (isServices ? { domain: k } : { alias: k }));
@@ -586,7 +619,7 @@ export default function App() {
                 ? checkedServices.reduce((t, s) => t + s.aliasesOn, 0)
                 : checkedAliases.filter((a) => a.slEnabled !== null).length,
             })}
-            onVisible={(keys) => { visible.current = keys; }}
+            onVisible={(keys) => { visible.current = keys; notePosition(selected); }}
             onMarkChecked={(mark) => (isServices ? markServices([...checked], mark) : markAliases([...checked], mark ? "done" : null))}
             onMergeChecked={() => setDialog({
               kind: "merge", items: checkedServices.map((s) => ({ domain: s.domain, name: s.name, messages: s.messages })),
@@ -623,11 +656,13 @@ export default function App() {
                   <>
                     <h2>Choose a service</h2>
                     <p>You'll see every alias it writes to, with unsubscribe and Trash for each one.</p>
+                    <p className="placeholder-tip">The up and down arrow keys move through the list.</p>
                   </>
                 ) : (
                   <>
                     <h2>Choose an alias</h2>
                     <p>You'll see every service that writes to it. An alias with several services was probably shared or leaked.</p>
+                    <p className="placeholder-tip">The up and down arrow keys move through the list.</p>
                   </>
                 )}
               </div>
@@ -707,7 +742,16 @@ export default function App() {
           }} />
       )}
 
-      {toast && <div className={`toast ${toast.bad ? "toast-bad" : ""}`} role="status">{toast.text}</div>}
+      {toast && (
+        <div className={`toast ${toast.bad ? "toast-bad" : ""}`} role="status">
+          <span>{toast.text}</span>
+          {toast.action && (
+            <button className="toast-action" onClick={() => { const run = toast.action!.run; setToast(null); run(); }}>
+              {toast.action.label}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

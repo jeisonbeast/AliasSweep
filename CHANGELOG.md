@@ -3,6 +3,35 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.7.1-beta.1
+
+A review of the whole app: fixes first, then things that make a clean-up quicker.
+
+Fixed
+
+- Tall dialogs (a mailbox's settings, Settings) could run off the bottom of a
+  small window, leaving their buttons out of reach. They now stay inside the
+  window and scroll, with the buttons always in view.
+- "Remove mailbox" asks before it removes anything. It used to act on one click.
+- Moving mail to Trash no longer fails because one connection dropped or timed
+  out. That connection signs in again and repeats its batch, and the others
+  carry on meanwhile. A move only reports an error if mail was really left behind.
+- If the mail server answers a scan with an empty folder list, the scan stops
+  with a message instead of forgetting the mailbox's folders and mail.
+- Typing quickly in the search box can no longer leave an older result on screen.
+- The count while moving mail to Trash leaves out mail that is already there.
+- Spaces pasted around an email address or server name are ignored.
+
+Better
+
+- Undo. Marking something done or kept shows "Undo" for a few seconds.
+- When the open service or alias has been emptied into Trash, the next one in
+  the list opens by itself.
+- The up and down arrow keys (or J and K) walk through the list. The open item
+  always scrolls into view.
+- Saving scanned mail is quicker, and so is moving a single email to Trash in
+  a large mailbox.
+
 ## 0.7.0
 
 Everything from the seven beta versions, now for everyone.

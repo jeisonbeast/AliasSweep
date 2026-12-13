@@ -280,10 +280,10 @@ input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; margin:
 
 /* ---------- dialogs ---------- */
 .scrim { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; background: rgba(12, 18, 15, 0.36); z-index: 10; }
-.modal { width: min(440px, 100%); max-height: 100%; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); animation: rise 0.14s ease-out; }
+.modal { width: min(440px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); animation: rise 0.14s ease-out; }
 .modal-wide { width: min(600px, 100%); }
 @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(0.99); } }
-.modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 12px 4px 20px; }
+.modal-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 14px 12px 4px 20px; }
 .modal-head h2 { flex: 1; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
 .modal-form { display: contents; }
 .settings { gap: 20px; }
@@ -298,10 +298,11 @@ input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; margin:
 .notes .notes-plain { list-style: none; margin-left: -18px; color: var(--muted); }
 .update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .update-actions .link { white-space: nowrap; }
-.modal-body { display: grid; gap: 12px; padding: 8px 20px 16px; overflow-y: auto; }
+.modal-body { display: grid; gap: 12px; padding: 8px 20px 16px; overflow-y: auto; min-height: 0; grid-auto-rows: max-content; }
+.modal-alert { margin: 10px 20px 14px; flex: none; }
 .modal-body p { color: var(--muted); }
 .modal-body p strong { color: var(--ink); }
-.modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--raised); border-radius: 0 0 12px 12px; }
+.modal-foot { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--raised); border-radius: 0 0 12px 12px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { height: 26px; padding: 0 10px; border-radius: 13px; border: 1px solid var(--line-strong); background: var(--surface); font-size: 12px; font-weight: 500; }
 .chip.is-on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
@@ -336,8 +337,12 @@ input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; margin:
 
 /* ---------- toast ---------- */
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 9px; background: var(--ink); color: var(--surface); font-weight: 500; box-shadow: var(--shadow); z-index: 20; animation: rise 0.14s ease-out; user-select: text; }
+.toast { display: flex; align-items: center; gap: 14px; }
+.toast-action { flex: none; border: 0; background: none; padding: 2px 4px; margin: -2px -4px -2px 0; font: inherit; font-weight: 650; color: inherit; text-decoration: underline; text-underline-offset: 3px; border-radius: 5px; }
+.toast-action:hover { opacity: 0.8; }
 .toast-bad { background: var(--danger); color: #fff; }
 
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+.placeholder-tip { font-size: 12px; color: var(--faint); margin-top: 6px; }

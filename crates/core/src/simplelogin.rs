@@ -655,8 +655,7 @@ pub fn set_sender_blocked(
 
     let mut changed = 0u64;
     // Which local (service, alias) rows the block now covers.
-    let covered: Vec<String>;
-    match remote.kind {
+    let covered: Vec<String> = match remote.kind {
         Kind::SimpleLogin => {
             let whole_domains: Vec<&str> =
                 if service.contains('@') { Vec::new() } else { seen.iter().map(|s| s.1.as_str()).collect() };
@@ -690,7 +689,7 @@ pub fn set_sender_blocked(
             if matched == 0 {
                 return Err(anyhow!("SimpleLogin has no contact for this sender on {alias}, so there is nothing to block."));
             }
-            covered = vec![alias.clone()];
+            vec![alias.clone()]
         }
         Kind::Addy => {
             if addresses.is_empty() {
@@ -727,9 +726,11 @@ pub fn set_sender_blocked(
                 "SELECT DISTINCT m.alias FROM messages m JOIN sl_aliases a ON a.email=m.alias \
                  WHERE m.service=? AND a.instance_id=?",
             )?;
-            covered = st.query_map(params![service, owned.instance_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let all: Vec<String> =
+                st.query_map(params![service, owned.instance_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            all
         }
-    }
+    };
 
     for a in &covered {
         if blocked {

@@ -7,10 +7,8 @@ use crate::{db, stop_if, Cancel};
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
-use std::time::Instant;
-
+use std::time::{Duration, Instant};
 
 struct Row {
     id: i64,
@@ -59,51 +57,63 @@ const FIRST_BATCH: usize = 100;
 const SMALLEST_BATCH: usize = 50;
 const LARGEST_BATCH: usize = 1000;
 
-/// One connection's share of the job: take a batch from the shared list, move
-/// it, report it, repeat.
-fn worker(
-    acc: &Account,
-    password: &str,
-    trash: &str,
-    list: &Mutex<VecDeque<(String, u32)>>,
-    moved: &mpsc::Sender<Result<(String, Vec<u32>)>>,
-    halt: &AtomicBool,
-    cancel: Cancel,
-) {
-    let run = || -> Result<()> {
-        let mut s: MailSession = imap_client::connect(acc, password)?;
-        let caps = s.capabilities()?;
-        let can_move = caps.has_str("MOVE");
-        let uidplus = caps.has_str("UIDPLUS");
-        drop(caps);
-        let mut selected = String::new();
-        let mut batch = FIRST_BATCH;
-        loop {
-            if halt.load(Ordering::Relaxed) {
-                break;
+/// How many times in a row one connection may drop before it gives up. A
+/// connection that moved something since its last drop starts counting again.
+const RECONNECTS: u32 = 2;
+
+/// True for trouble with the connection itself (dropped, timed out), where
+/// signing in again and repeating the batch is worth a try. A plain "no" from
+/// the server would only be refused again.
+fn connection_trouble(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some()
+            || matches!(cause.downcast_ref::<imap::Error>(), Some(imap::Error::Io(_) | imap::Error::ConnectionLost))
+    })
+}
+
+struct Job<'a> {
+    acc: &'a Account,
+    password: &'a str,
+    trash: &'a str,
+    list: &'a Mutex<VecDeque<(String, u32)>>,
+    moved: mpsc::Sender<Result<(String, Vec<u32>)>>,
+    cancel: Cancel<'a>,
+}
+
+/// One connection working through the shared list until it is empty: take a
+/// batch, move it, report it, repeat. A batch that fails goes back on the list.
+fn session(job: &Job, progressed: &mut bool) -> Result<()> {
+    let mut s: MailSession = imap_client::connect(job.acc, job.password)?;
+    let caps = s.capabilities()?;
+    let can_move = caps.has_str("MOVE");
+    let uidplus = caps.has_str("UIDPLUS");
+    drop(caps);
+    let mut selected = String::new();
+    let mut batch = FIRST_BATCH;
+    loop {
+        stop_if(job.cancel)?;
+        // Take the next run of messages that sit in the same folder.
+        let (folder, uids) = {
+            let mut list = job.list.lock().map_err(|_| anyhow!("another connection failed"))?;
+            let Some((folder, _)) = list.front().cloned() else { break };
+            let mut uids = Vec::new();
+            while uids.len() < batch && list.front().map(|(f, _)| f == &folder).unwrap_or(false) {
+                uids.push(list.pop_front().map(|(_, uid)| uid).unwrap_or_default());
             }
-            stop_if(cancel)?;
-            // Take the next run of messages that sit in the same folder.
-            let (folder, uids) = {
-                let mut list = list.lock().map_err(|_| anyhow!("another worker failed"))?;
-                let Some((folder, _)) = list.front().cloned() else { break };
-                let mut uids = Vec::new();
-                while uids.len() < batch && list.front().map(|(f, _)| f == &folder).unwrap_or(false) {
-                    uids.push(list.pop_front().map(|(_, uid)| uid).unwrap_or_default());
-                }
-                (folder, uids)
-            };
+            (folder, uids)
+        };
+        let started = Instant::now();
+        let mut step = || -> Result<()> {
             if folder != selected {
                 s.select(&folder).map_err(|e| anyhow!(e).context(format!("While opening the folder \"{folder}\"")))?;
                 selected = folder.clone();
             }
             let set = uid_sets(&uids, usize::MAX).remove(0).0;
-            let started = Instant::now();
-            let mut step = || -> Result<()> {
+            let mut go = || -> Result<()> {
                 if can_move {
-                    s.uid_mv(&set, trash)?;
+                    s.uid_mv(&set, job.trash)?;
                 } else {
-                    s.uid_copy(&set, trash)?;
+                    s.uid_copy(&set, job.trash)?;
                     s.uid_store(&set, "+FLAGS.SILENT (\\Deleted)")?;
                     if uidplus {
                         s.uid_expunge(&set)?;
@@ -113,27 +123,62 @@ fn worker(
                 }
                 Ok(())
             };
-            step().map_err(|e| e.context(format!("While moving mail out of the folder \"{folder}\"")))?;
-            let took = started.elapsed().as_secs_f32();
-            if took < 2.0 {
-                batch = (batch * 2).min(LARGEST_BATCH);
-            } else if took > 8.0 {
-                batch = (batch / 2).max(SMALLEST_BATCH);
+            go().map_err(|e| e.context(format!("While moving mail out of the folder \"{folder}\"")))
+        };
+        if let Err(e) = step() {
+            // Hand the batch back so this or another connection can try it again.
+            if let Ok(mut list) = job.list.lock() {
+                for uid in uids.into_iter().rev() {
+                    list.push_front((folder.clone(), uid));
+                }
             }
-            let _ = moved.send(Ok((folder, uids)));
+            return Err(e);
         }
-        let _ = s.logout();
-        Ok(())
-    };
-    if let Err(e) = run() {
-        halt.store(true, Ordering::Relaxed);
-        let _ = moved.send(Err(e));
+        let took = started.elapsed().as_secs_f32();
+        if took < 2.0 {
+            batch = (batch * 2).min(LARGEST_BATCH);
+        } else if took > 8.0 {
+            batch = (batch / 2).max(SMALLEST_BATCH);
+        }
+        *progressed = true;
+        let _ = job.moved.send(Ok((folder, uids)));
+    }
+    let _ = s.logout();
+    Ok(())
+}
+
+/// Runs one connection, signing in again if the connection drops part-way.
+fn worker(job: Job) {
+    let mut drops = 0;
+    loop {
+        let mut progressed = false;
+        let Err(e) = session(&job, &mut progressed) else { return };
+        if progressed {
+            drops = 0;
+        }
+        drops += 1;
+        let retry = connection_trouble(&e)
+            && drops <= RECONNECTS
+            && crate::pause(job.cancel, Duration::from_secs(2 * drops as u64)).is_ok();
+        if !retry {
+            let _ = job.moved.send(Err(e));
+            return;
+        }
     }
 }
 
+struct AccountPlan {
+    acc: Account,
+    trash: String,
+    /// (folder, uid) -> the local rows to forget once the server has moved it.
+    local: HashMap<(String, u32), Vec<i64>>,
+}
+
 /// Moves the selected mail to Trash on the server and forgets it locally.
-/// Several connections work at once. Returns the number of messages moved;
-/// what was moved before an error or a stop stays moved and is counted.
+/// Several connections work at once, and one that drops signs in again and
+/// carries on. Returns the number of messages moved; what was moved before an
+/// error or a stop stays moved and is counted.
+#[allow(clippy::too_many_arguments)]
 pub fn delete(
     conn: &mut Connection,
     account_id: Option<i64>,
@@ -155,18 +200,14 @@ pub fn delete(
     rows.sort_by_key(|r| r.id);
     rows.dedup_by_key(|r| r.id);
 
-    // account -> rows
-    let mut plan: BTreeMap<i64, Vec<Row>> = BTreeMap::new();
+    let mut by_account: BTreeMap<i64, Vec<Row>> = BTreeMap::new();
     for r in rows {
-        plan.entry(r.account_id).or_default().push(r);
+        by_account.entry(r.account_id).or_default().push(r);
     }
-    let total: u64 = plan.values().map(|v| v.len() as u64).sum();
-    let mut done = 0u64;
-    // Say how much there is to do straight away, before the first batch lands.
-    progress(Progress { account_id: 0, phase: "delete".into(), folder: String::new(), done: 0, total });
-
-    for (acc_id, rows) in plan {
-        stop_if(cancel)?;
+    // Work out everything first, so a mailbox without a Trash folder is
+    // reported before anything is moved anywhere.
+    let mut plans = Vec::new();
+    for (acc_id, rows) in by_account {
         let acc = db::get_account(conn, acc_id)?;
         let trash: Option<String> = conn
             .query_row("SELECT name FROM folders WHERE account_id=? AND special='trash' LIMIT 1", [acc_id], |r| r.get(0))
@@ -174,26 +215,34 @@ pub fn delete(
         let trash = trash.ok_or_else(|| {
             anyhow!("{} has no Trash folder AliasSweep can find, so nothing was deleted there.", acc.name)
         })?;
-        let password = password_for(acc_id)?;
-
-        // (folder, uid) -> the local rows to forget once the server has moved it.
         let mut local: HashMap<(String, u32), Vec<i64>> = HashMap::new();
+        // Mail that already sits in Trash has nowhere to go.
         for r in rows.iter().filter(|r| r.folder != trash) {
             local.entry((r.folder.clone(), r.uid)).or_default().push(r.id);
         }
+        if !local.is_empty() {
+            plans.push(AccountPlan { acc, trash, local });
+        }
+    }
+    let total: u64 = plans.iter().map(|p| p.local.values().map(|v| v.len() as u64).sum::<u64>()).sum();
+    let mut done = 0u64;
+    // Say how much there is to do straight away, before the first batch lands.
+    progress(Progress { account_id: 0, phase: "delete".into(), folder: String::new(), done: 0, total });
+
+    for AccountPlan { acc, trash, mut local } in plans {
+        stop_if(cancel)?;
+        let password = password_for(acc.id)?;
         let mut items: Vec<(String, u32)> = local.keys().cloned().collect();
         items.sort();
         let workers = connections.clamp(1, MAX_WORKERS).min(items.len().div_ceil(FIRST_BATCH)).max(1);
         let list = Mutex::new(VecDeque::from(items));
-        let halt = AtomicBool::new(false);
         let (tx, rx) = mpsc::channel::<Result<(String, Vec<u32>)>>();
         let mut failure: Option<anyhow::Error> = None;
 
         std::thread::scope(|scope| -> Result<()> {
             for _ in 0..workers {
-                let tx = tx.clone();
-                let (acc, password, trash, list, halt) = (&acc, password.as_str(), trash.as_str(), &list, &halt);
-                scope.spawn(move || worker(acc, password, trash, list, &tx, halt, cancel));
+                let job = Job { acc: &acc, password: &password, trash: &trash, list: &list, moved: tx.clone(), cancel };
+                scope.spawn(move || worker(job));
             }
             drop(tx);
             // This thread owns the database and the progress line; the workers only talk to the mail server.
@@ -211,7 +260,7 @@ pub fn delete(
                         db::bump(&dbtx, "trashed", count)?;
                         dbtx.commit()?;
                         done += count;
-                        progress(Progress { account_id: acc_id, phase: "delete".into(), folder, done, total });
+                        progress(Progress { account_id: acc.id, phase: "delete".into(), folder, done, total });
                     }
                     Err(e) => {
                         // Keep the first real error; a "stopped" is only reported if nothing else went wrong.
@@ -223,8 +272,9 @@ pub fn delete(
             }
             Ok(())
         })?;
-        if let Some(e) = failure {
-            return Err(e);
+        // One connection giving up doesn't matter if the others finished the job.
+        if !local.is_empty() {
+            return Err(failure.unwrap_or_else(|| anyhow!("Some mail could not be moved to Trash. Try again.")));
         }
     }
     Ok(done)

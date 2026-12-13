@@ -53,6 +53,9 @@ export function ListPane(p: Props) {
   const [aSort, setASort] = useState<AliasSort>("services");
   const [shown, setShown] = useState(PAGE);
   const searchRef = useRef<HTMLInputElement>(null);
+  const rowsRef = useRef<HTMLUListElement>(null);
+  // The newest list and selection, for the keyboard handler below.
+  const nav = useRef<{ keys: string[]; selected: string | null; onSelect: (k: string) => void }>({ keys: [], selected: null, onSelect: () => {} });
   const isServices = p.view === "services";
 
   useEffect(() => {
@@ -61,7 +64,19 @@ export function ListPane(p: Props) {
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
+        return;
       }
+      // Up and down (or K and J) walk the list, unless the user is typing or a dialog is open.
+      const step = e.key === "ArrowDown" || e.key === "j" ? 1 : e.key === "ArrowUp" || e.key === "k" ? -1 : 0;
+      if (!step || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".scrim")) return;
+      const { keys, selected, onSelect } = nav.current;
+      if (!keys.length) return;
+      const at = selected ? keys.indexOf(selected) : -1;
+      const next = keys[Math.max(0, Math.min(keys.length - 1, at < 0 ? 0 : at + step))];
+      e.preventDefault();
+      if (next !== selected) onSelect(next);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -109,6 +124,15 @@ export function ListPane(p: Props) {
   // Tell the app what is listed, in order, so "done" can move on to the next one.
   const keyList = keys.join("\n");
   useEffect(() => p.onVisible(keys), [keyList]);
+  nav.current = { keys, selected: p.selected, onSelect: p.onSelect };
+  // Keep the open item in sight: load its page of the list if needed, then scroll to it.
+  useEffect(() => {
+    const at = p.selected ? keys.indexOf(p.selected) : -1;
+    if (at >= shown) setShown(Math.ceil((at + 1) / PAGE) * PAGE);
+  }, [p.selected, keyList]);
+  useEffect(() => {
+    rowsRef.current?.querySelector(".row.is-selected")?.scrollIntoView({ block: "nearest" });
+  }, [p.selected, shown]);
   const total = keys.length;
   const allChecked = total > 0 && keys.every((k) => p.checked.has(k));
   const peak = Math.max(1, ...(isServices ? serviceRows : aliasRows).map((r) => r.messages));
@@ -171,7 +195,7 @@ export function ListPane(p: Props) {
         )}
       </div>
 
-      <ul className="rows">
+      <ul className="rows" ref={rowsRef}>
         {isServices && serviceRows.slice(0, shown).map((s) => {
           const done = s.unsubscribedAliases >= s.aliases && s.aliases > 0;
           return (

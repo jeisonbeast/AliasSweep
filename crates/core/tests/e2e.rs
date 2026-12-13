@@ -80,6 +80,15 @@ fn sync_group_and_delete() {
     let again = sync::sync_account(&mut conn, &acc, "pw", &|_| {}, &aliassweep_core::never).unwrap();
     assert_eq!((again.added, db::stats(&conn, None).unwrap().messages), (13, 13));
 
+    // A connection that drops mid-move signs in again and finishes the job.
+    // (The test server cuts the user "flaky" off on its first two moves.)
+    acc.username = "flaky".into();
+    db::save_account(&conn, &acc).unwrap();
+    let target = Target { domain: None, alias: Some("netflix2@alias.test".into()) };
+    let moved = actions::delete(&mut conn, None, &[target], &[], &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3).unwrap();
+    assert_eq!((moved, db::stats(&conn, None).unwrap().messages), (13, 0));
+    assert_eq!(sync::sync_account(&mut conn, &acc, "pw", &|_| {}, &aliassweep_core::never).unwrap().added, 0);
+
     // A task told to stop gives up before doing more work.
     sync::forget_mail(&conn, acc.id).unwrap();
     let stopped = sync::sync_account(&mut conn, &acc, "pw", &|_| {}, &|| true).unwrap_err();
