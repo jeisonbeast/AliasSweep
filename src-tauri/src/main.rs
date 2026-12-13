@@ -338,12 +338,31 @@ async fn app_version(app: AppHandle) -> CmdResult<String> {
     Ok(app.package_info().version.to_string())
 }
 
+const STABLE_FEED: &str = "https://github.com/jeisonbeast/AliasSweep/releases/latest/download/latest.json";
+/// A fixed release whose update file always describes the newest build, beta or not.
+const BETA_FEED: &str = "https://github.com/jeisonbeast/AliasSweep/releases/download/channel-beta/latest.json";
+
+/// The updater for the channel the user chose. Beta falls back to the stable
+/// feed if the beta one can't be read.
+fn updater_for(app: &AppHandle) -> CmdResult<tauri_plugin_updater::Updater> {
+    let path = app.state::<AppState>().db_path.clone();
+    let channel = db::connect(&path)
+        .and_then(|c| db::get_setting(&c, "update_channel"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut builder = app.updater_builder();
+    if channel == "beta" {
+        let feeds = [BETA_FEED, STABLE_FEED].iter().filter_map(|u| u.parse().ok()).collect();
+        builder = builder.endpoints(feeds).map_err(|e| e.to_string())?;
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
 /// Asks the project's GitHub releases whether a newer version exists.
 #[tauri::command]
 async fn check_update(app: AppHandle) -> CmdResult<Option<UpdateInfo>> {
-    let update = app
-        .updater()
-        .map_err(|e| e.to_string())?
+    let update = updater_for(&app)?
         .check()
         .await
         .map_err(|e| format!("Couldn't check GitHub for a new version: {e}"))?;
@@ -353,9 +372,7 @@ async fn check_update(app: AppHandle) -> CmdResult<Option<UpdateInfo>> {
 /// Downloads the new version, checks its signature, installs it and restarts.
 #[tauri::command]
 async fn install_update(app: AppHandle) -> CmdResult<()> {
-    let update = app
-        .updater()
-        .map_err(|e| e.to_string())?
+    let update = updater_for(&app)?
         .check()
         .await
         .map_err(|e| format!("Couldn't check GitHub for a new version: {e}"))?
@@ -383,31 +400,33 @@ async fn install_update(app: AppHandle) -> CmdResult<()> {
     app.restart()
 }
 
-/// Turns on or off every linked alias the targets cover.
+// ---------- settings ----------
+
+const SETTING_KEYS: [&str; 2] = ["update_channel", "auto_scan"];
+
 #[tauri::command]
-async fn sl_set_aliases(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    account_id: Option<i64>,
-    targets: Vec<Target>,
-    enabled: bool,
-) -> CmdResult<simplelogin::SwitchResult> {
+async fn get_settings(state: State<'_, AppState>) -> CmdResult<std::collections::HashMap<String, String>> {
     let path = state.db_path.clone();
     run(move || {
-        simplelogin::set_aliases_enabled(&db::connect(&path)?, account_id, &targets, enabled, &sl_key, &|done, total| {
-            let _ = app.emit(
-                "progress",
-                Progress { account_id: 0, phase: "switch".into(), folder: String::new(), done, total },
-            );
-        })
+        let conn = db::connect(&path)?;
+        let mut out = std::collections::HashMap::new();
+        for key in SETTING_KEYS {
+            if let Some(value) = db::get_setting(&conn, key)? {
+                out.insert(key.to_string(), value);
+            }
+        }
+        Ok(out)
     })
     .await
 }
 
 #[tauri::command]
-async fn sl_block_sender(state: State<'_, AppState>, service: String, alias: String, blocked: bool) -> CmdResult<u64> {
+async fn set_setting(state: State<'_, AppState>, key: String, value: String) -> CmdResult<()> {
+    if !SETTING_KEYS.contains(&key.as_str()) {
+        return Err("Unknown setting.".into());
+    }
     let path = state.db_path.clone();
-    run(move || simplelogin::set_sender_blocked(&db::connect(&path)?, &service, &alias, blocked, &sl_key)).await
+    run(move || db::set_setting(&db::connect(&path)?, &key, &value)).await
 }
 
 // ---------- closing while work is unfinished ----------
@@ -470,6 +489,8 @@ fn main() {
             app_version,
             check_update,
             install_update,
+            get_settings,
+            set_setting,
             set_pending,
             quit
         ])

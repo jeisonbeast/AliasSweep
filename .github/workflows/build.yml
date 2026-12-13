@@ -39,6 +39,7 @@ jobs:
     outputs:
       release_id: ${{ steps.plan.outputs.release_id }}
       tag: ${{ steps.plan.outputs.tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
@@ -48,6 +49,10 @@ jobs:
         run: |
           version=$(node -p "require('./src-tauri/tauri.conf.json').version")
           tag="v$version"
+          # A version like 0.7.0-beta.1 is a beta: it becomes a pre-release and
+          # only reaches people who chose beta versions in the app.
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           if [ "$HAS_KEY" != "true" ]; then
             echo "No signing key set: building without a release."
             exit 0
@@ -64,7 +69,7 @@ jobs:
             # Create the draft through the API so its id comes straight back.
             id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -X POST \
               -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
-              -f name="AliasSweep $version" -F draft=true -F generate_release_notes=true \
+              -f name="AliasSweep $version" -F draft=true -F prerelease=$prerelease -F generate_release_notes=true \
               --jq .id)
           fi
           if [ -z "$id" ]; then
@@ -88,8 +93,11 @@ jobs:
             args: --target x86_64-apple-darwin
           - os: ubuntu-22.04
             args: ""
+            # rpm version numbers can't carry a beta suffix
+            beta_args: --bundles deb,appimage
           - os: windows-latest
-            args: ""
+            # The .exe installer only: the .msi format can't carry a beta suffix.
+            args: --bundles nsis
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -115,13 +123,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          args: ${{ matrix.args }} ${{ needs.plan.outputs.release_id != '' && '--config src-tauri/tauri.updater.conf.json' || '' }}
+          args: ${{ matrix.args }} ${{ needs.plan.outputs.prerelease == 'true' && matrix.beta_args || '' }} ${{ needs.plan.outputs.release_id != '' && '--config src-tauri/tauri.updater.conf.json' || '' }}
           releaseId: ${{ needs.plan.outputs.release_id }}
           tagName: ${{ needs.plan.outputs.tag }}
           uploadWorkflowArtifacts: true
 
   # Makes the release public once every platform has uploaded, which is the
-  # moment installed copies start seeing the update.
+  # moment installed copies start seeing the update. A finished version becomes
+  # "latest"; a beta stays a pre-release. Either way the beta channel's update
+  # file is refreshed, so people on beta always get the newest build.
   publish:
     needs: [plan, app]
     if: needs.plan.outputs.release_id != ''
@@ -131,4 +141,18 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "${{ needs.plan.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          TAG: ${{ needs.plan.outputs.tag }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          if [ "$PRERELEASE" = "true" ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
+          if ! gh release view channel-beta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create channel-beta --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
+              --title "Beta channel" \
+              --notes "Nothing to download here. This holds the update file that apps set to receive beta versions read. Get AliasSweep from the latest release instead."
+          fi
+          gh release upload channel-beta latest.json --repo "$GITHUB_REPOSITORY" --clobber

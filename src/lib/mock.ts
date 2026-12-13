@@ -78,6 +78,7 @@ Object.assign(pairs.find((p) => p.domain === "medium.com")!, {
 marks.set("paypal.com", "keep");
 marks.set("zoom.us", "done");
 
+const settings: Record<string, string> = {};
 const totals = { trashed: 4812, unsubscribed: 137, linksOpened: 9, aliasesOff: 21, sendersBlocked: 6 };
 const nameOf = (domain: string) => names.get(domain) ?? derived(domain);
 const wait = (ms = 250) => new Promise((r) => setTimeout(r, ms));
@@ -254,6 +255,8 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   },
   sl_delete: async ({ instanceId }) => { instances = instances.filter((i) => i.id !== instanceId); },
   sl_sync: async () => { await wait(800); return 3152; },
+  get_settings: async () => ({ ...settings }),
+  set_setting: async ({ key, value }) => { settings[key] = value; },
   set_pending: async () => undefined,
   quit: async () => undefined,
   app_version: async () => "0.3.0",

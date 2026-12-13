@@ -12,6 +12,7 @@ interface Props {
   waiting: { id: number; label: string }[];
   onCancelWaiting: (id: number | null) => void;
   scanQueued: boolean;
+  onSettings: () => void;
   hasResults: boolean;
   onShowResults: () => void;
   onSelect: (id: number | null) => void;
@@ -128,6 +129,7 @@ export function Sidebar(p: Props) {
           </div>
         )}
         <p className="side-note">{isDesktop ? "Your mail stays on this computer." : "Sample data. The desktop app shows your own mail."}</p>
+        <button className="btn btn-quiet btn-block" onClick={p.onSettings}><GearIcon /> Settings</button>
         {p.version && (
           <p className="side-version">
             Version {p.version}

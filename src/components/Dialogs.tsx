@@ -502,3 +502,36 @@ export function MergeDialog({ items, onClose, onMerge }: {
     </Modal>
   );
 }
+
+// ---------- settings ----------
+
+export function SettingsDialog({ settings, version, onClose, onChange }: {
+  settings: Record<string, string>;
+  version: string;
+  onClose: () => void;
+  onChange: (key: string, value: string) => void;
+}) {
+  const channel = settings.update_channel === "beta" ? "beta" : "stable";
+  return (
+    <Modal title="Settings" onClose={onClose}>
+      <div className="modal-body">
+        <label className="field">
+          <span>Updates</span>
+          <select value={channel} onChange={(e) => onChange("update_channel", e.target.value)}>
+            <option value="stable">Finished versions only</option>
+            <option value="beta">Beta versions too</option>
+          </select>
+        </label>
+        <p className="hint">
+          {channel === "beta"
+            ? "You get new features early, before they are fully tested. Things may break. Switching back keeps the version you have until a finished version overtakes it."
+            : "You get a version once it is considered finished."}
+          {version ? ` You are on ${version}.` : ""}
+        </p>
+      </div>
+      <footer className="modal-foot">
+        <button className="btn btn-primary" onClick={onClose}>Done</button>
+      </footer>
+    </Modal>
+  );
+}

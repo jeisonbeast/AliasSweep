@@ -9,7 +9,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ListPane, type View } from "./components/ListPane";
 import { AliasDetailView, ServiceDetailView, type Actions } from "./components/Detail";
 import {
-  AccountDialog, ConfirmAliasOff, ConfirmQuit, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
+  AccountDialog, ConfirmAliasOff, ConfirmQuit, SettingsDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
 } from "./components/Dialogs";
 
 /** A task waiting its turn or running. Tasks run one at a time, in order. */
@@ -30,6 +30,7 @@ type Dialog =
   | { kind: "aliasOff"; targets: Target[]; label: string; aliases: number }
   | { kind: "results"; results: UnsubscribeResult[] }
   | { kind: "quit" }
+  | { kind: "settings" }
   | { kind: "rename"; service: string; current: string; fallback: string }
   | { kind: "merge"; items: { domain: string; name: string; messages: number }[] };
 
@@ -61,6 +62,7 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [appVersion, setAppVersion] = useState("");
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [settings, setSettings] = useState<Record<string, string>>({});
   const toastTimer = useRef<number | undefined>(undefined);
 
   const notify = useCallback((text: string, bad = false) => {
@@ -104,6 +106,7 @@ export default function App() {
   // Look for a newer release once at launch. A failed check stays quiet.
   useEffect(() => {
     api.appVersion().then(setAppVersion).catch(() => {});
+    api.getSettings().then(setSettings).catch(() => {});
     api.checkUpdate().then(setUpdate).catch(() => {});
   }, []);
 
@@ -316,6 +319,17 @@ export default function App() {
     }
   };
 
+  const changeSetting = async (key: string, value: string) => {
+    setSettings((prev) => ({ ...prev, [key]: value }));
+    try {
+      await api.setSetting(key, value);
+      // A different update channel may have a different newest version.
+      if (key === "update_channel") setUpdate(await api.checkUpdate().catch(() => null));
+    } catch (e) {
+      notify(errorText(e), true);
+    }
+  };
+
   const installUpdate = () => {
     if (!update) return;
     const version = update.version;
@@ -361,7 +375,7 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar accounts={accounts} instances={instances} selected={accountId} busy={busy} progress={progress}
-        waiting={jobs.waiting} onCancelWaiting={cancelWaiting}
+        waiting={jobs.waiting} onCancelWaiting={cancelWaiting} onSettings={() => setDialog({ kind: "settings" })}
         scanQueued={!!busy && (busy.startsWith("Scanning") || busy === "Checking for new mail")}
         hasResults={!!lastResults} onShowResults={() => lastResults && setDialog({ kind: "results", results: lastResults })}
         onSelect={(id) => { setAccountId(id); setSelected(null); setChecked(new Set()); }}
@@ -490,6 +504,9 @@ export default function App() {
       {dialog?.kind === "results" && <ResultsDialog results={dialog.results} onClose={() => setDialog(null)} />}
       {dialog?.kind === "quit" && (
         <ConfirmQuit tasks={jobs.waiting.length + (busy ? 1 : 0)} onClose={() => setDialog(null)} onQuit={() => api.quit()} />
+      )}
+      {dialog?.kind === "settings" && (
+        <SettingsDialog settings={settings} version={appVersion} onClose={() => setDialog(null)} onChange={changeSetting} />
       )}
       {dialog?.kind === "rename" && (
         <RenameDialog current={dialog.current} fallback={dialog.fallback} onClose={() => setDialog(null)}

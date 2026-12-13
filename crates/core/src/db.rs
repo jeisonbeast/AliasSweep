@@ -97,6 +97,11 @@ CREATE TABLE IF NOT EXISTS activity (
   key TEXT PRIMARY KEY,
   value INTEGER NOT NULL
 );
+-- App settings, as text.
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 -- Senders blocked on one alias through SimpleLogin.
 CREATE TABLE IF NOT EXISTS sl_blocks (
   service TEXT NOT NULL,
@@ -165,6 +170,17 @@ pub fn open(path: &Path) -> Result<Connection> {
         )?;
     }
     Ok(conn)
+}
+
+// ---------- settings ----------
+
+pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(conn.query_row("SELECT value FROM settings WHERE key=?", [key], |r| r.get(0)).optional()?)
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?,?)", params![key, value])?;
+    Ok(())
 }
 
 // ---------- activity totals ----------
