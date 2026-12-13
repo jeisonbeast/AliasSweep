@@ -47,7 +47,7 @@ export function Sidebar(p: Props) {
         <PlusIcon /> <span className="side-label">Add mailbox</span>
       </button>
 
-      <h2 className="side-heading">SimpleLogin</h2>
+      <h2 className="side-heading">Alias services</h2>
       {p.instances.map((i) => (
         <button key={i.id} className="side-item" onClick={p.onSimpleLogin} title={i.baseUrl}>
           <MaskIcon /> <span className="side-label">{i.name}</span>
@@ -55,7 +55,7 @@ export function Sidebar(p: Props) {
         </button>
       ))}
       <button className="side-item side-add" onClick={p.onSimpleLogin}>
-        <PlusIcon /> <span className="side-label">{p.instances.length ? "Manage" : "Link SimpleLogin"}</span>
+        <PlusIcon /> <span className="side-label">{p.instances.length ? "Manage" : "Link SimpleLogin or addy.io"}</span>
       </button>
 
       {p.activity && secondsSaved(p.activity) > 0 && (

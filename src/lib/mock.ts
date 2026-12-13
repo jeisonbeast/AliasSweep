@@ -57,7 +57,7 @@ function pair(domain: string, alias: string, messages: number, age: number, canU
   return {
     domain, name: derived(domain), alias, messages, lastDate: NOW - age * DAY, viaSimplelogin: true, canUnsubscribe,
     unsubscribedAt: null, unsubscribeStatus: null, mailAfterUnsubscribe: 0, senderBlocked: false,
-    slEnabled: i !== 2, slNote: null,
+    slEnabled: i !== 2, slNote: null, aliasService: "simplelogin",
   };
 }
 
@@ -114,8 +114,9 @@ let accounts: Account[] = [
   },
 ];
 let instances: SlInstance[] = [
-  { id: 1, name: "SimpleLogin", baseUrl: "https://app.simplelogin.io", lastSync: NOW - 900, aliases: 2140 },
-  { id: 2, name: "Self-hosted", baseUrl: "https://sl.example.org", lastSync: NOW - 900, aliases: 1012 },
+  { id: 1, kind: "simplelogin", name: "SimpleLogin", baseUrl: "https://app.simplelogin.io", lastSync: NOW - 900, aliases: 2140 },
+  { id: 2, kind: "simplelogin", name: "Self-hosted", baseUrl: "https://sl.example.org", lastSync: NOW - 900, aliases: 1012 },
+  { id: 3, kind: "addy", name: "addy.io", baseUrl: "https://app.addy.io", lastSync: NOW - 900, aliases: 318 },
 ];
 
 export const mock: Record<string, (args: any) => Promise<unknown>> = {

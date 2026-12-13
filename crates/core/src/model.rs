@@ -70,6 +70,8 @@ pub struct Pair {
     /// Some(true/false) when the alias is known to a linked SimpleLogin instance.
     pub sl_enabled: Option<bool>,
     pub sl_note: Option<String>,
+    /// Which linked alias service owns the alias: "simplelogin", "addy" or nothing.
+    pub alias_service: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -177,12 +179,19 @@ pub struct UnsubscribeResult {
 pub struct SlInstance {
     #[serde(default)]
     pub id: i64,
+    /// "simplelogin" or "addy".
+    #[serde(default = "default_kind")]
+    pub kind: String,
     pub name: String,
     pub base_url: String,
     #[serde(default)]
     pub last_sync: Option<i64>,
     #[serde(default)]
     pub aliases: i64,
+}
+
+fn default_kind() -> String {
+    "simplelogin".into()
 }
 
 /// What the user has done with the app so far.

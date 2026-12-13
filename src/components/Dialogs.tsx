@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorText } from "../lib/api";
-import type { Account, Folder, Security, SlInstance, UnsubscribeResult } from "../lib/types";
+import type { Account, AliasServiceKind, Folder, Security, SlInstance, UnsubscribeResult } from "../lib/types";
 import { day, n, plural } from "../lib/format";
 import { CloseIcon } from "./Icons";
 
@@ -213,7 +213,20 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-// ---------- SimpleLogin ----------
+// ---------- alias services: SimpleLogin and addy.io ----------
+
+const SERVICES: Record<AliasServiceKind, { label: string; url: string; keyHint: string; pace: string }> = {
+  simplelogin: {
+    label: "SimpleLogin", url: "https://app.simplelogin.io",
+    keyHint: "API key (SimpleLogin, Settings, API Keys)",
+    pace: "SimpleLogin lets an app read about 1,000 aliases a minute, so a large account takes a few minutes.",
+  },
+  addy: {
+    label: "addy.io", url: "https://app.addy.io",
+    keyHint: "API key (addy.io, Settings, API Keys)",
+    pace: "addy.io allows 60 requests a minute. The app stays under that, reading 100 aliases at a time.",
+  },
+};
 
 export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: {
   instances: SlInstance[];
@@ -221,18 +234,25 @@ export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: 
   onChanged: () => void;
   onRefresh: (id: number) => Promise<void>;
 }) {
-  const [name, setName] = useState(instances.length ? "Self-hosted" : "SimpleLogin");
-  const [baseUrl, setBaseUrl] = useState(instances.length ? "" : "https://app.simplelogin.io");
+  const [kind, setKind] = useState<AliasServiceKind>("simplelogin");
+  const [name, setName] = useState(SERVICES.simplelogin.label);
+  const [baseUrl, setBaseUrl] = useState(SERVICES.simplelogin.url);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const pick = (k: AliasServiceKind) => {
+    setKind(k);
+    setName(SERVICES[k].label);
+    setBaseUrl(SERVICES[k].url);
+  };
+
   const add = async () => {
     setError("");
-    if (!/^https?:\/\//i.test(baseUrl)) return setError("Enter the address of your SimpleLogin, starting with https://");
+    if (!/^https?:\/\//i.test(baseUrl)) return setError("Enter the server address, starting with https://");
     setBusy(true);
     try {
-      const id = await api.slSave({ id: 0, name: name || "SimpleLogin", baseUrl, aliases: 0 }, key);
+      const id = await api.slSave({ id: 0, kind, name: name || SERVICES[kind].label, baseUrl, aliases: 0 }, key);
       setKey("");
       onChanged();
       await onRefresh(id);
@@ -244,12 +264,11 @@ export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: 
   };
 
   return (
-    <Modal title="SimpleLogin" onClose={onClose} wide>
+    <Modal title="Alias services" onClose={onClose} wide>
       <div className="modal-body">
         <p className="hint">
-          Linking is optional. With it, AliasSweep shows which aliases are on or off and can turn an alias off,
-          which stops mail to it for good. Both simplelogin.io and self-hosted servers work. SimpleLogin limits
-          how fast the list can be read, so allow about a minute per 1,000 aliases.
+          Linking is optional. With it, AliasSweep shows which aliases are on or off, can turn an alias off, and can
+          block a sender. SimpleLogin and addy.io both work, hosted or on your own server.
         </p>
         {instances.length > 0 && (
           <ul className="instances">
@@ -257,7 +276,7 @@ export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: 
               <li key={i.id}>
                 <div>
                   <strong>{i.name}</strong>
-                  <span>{i.baseUrl}</span>
+                  <span>{SERVICES[i.kind]?.label ?? i.kind}, {i.baseUrl}</span>
                   <span>{plural(i.aliases, "alias", "aliases")}{i.lastSync ? `, refreshed ${day(i.lastSync, true)}` : ""}</span>
                 </div>
                 <button className="btn btn-small" disabled={busy} onClick={async () => { setBusy(true); await onRefresh(i.id).catch((e) => setError(errorText(e))); setBusy(false); }}>
@@ -271,14 +290,22 @@ export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: 
           </ul>
         )}
         <h3 className="sub-title">{instances.length ? "Link another" : "Link an account"}</h3>
+        <div className="chips" role="group" aria-label="Alias service">
+          {(Object.keys(SERVICES) as AliasServiceKind[]).map((k) => (
+            <button key={k} className={`chip ${kind === k ? "is-on" : ""}`} onClick={() => pick(k)}>{SERVICES[k].label}</button>
+          ))}
+        </div>
         <div className="grid2">
           <Field label="Name"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="Server address"><input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://sl.yourdomain.com" spellCheck={false} /></Field>
+          <Field label="Server address (change it for a self-hosted server)">
+            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} spellCheck={false} />
+          </Field>
           <label className="field span2">
-            <span>API key (SimpleLogin, Settings, API Keys)</span>
+            <span>{SERVICES[kind].keyHint}</span>
             <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />
           </label>
         </div>
+        <p className="hint">{SERVICES[kind].pace}</p>
         {error && <p className="error" role="alert">{error}</p>}
       </div>
       <footer className="modal-foot">

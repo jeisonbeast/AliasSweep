@@ -277,9 +277,9 @@ async fn sl_save(state: State<'_, AppState>, instance: SlInstance, api_key: Opti
         let key = match api_key.filter(|k| !k.is_empty()) {
             Some(k) => k,
             None if instance.id != 0 => sl_key(instance.id)?,
-            None => return Err(aliassweep_core::Error::msg("Paste an API key from SimpleLogin.")),
+            None => return Err(aliassweep_core::Error::msg("Paste an API key from your alias service.")),
         };
-        simplelogin::check_key(&instance.base_url, &key)?;
+        simplelogin::check_key(&instance.kind, &instance.base_url, &key)?;
         let id = simplelogin::save_instance(&db::open(&path)?, &instance)?;
         set_secret("simplelogin", id, &key)?;
         Ok(id)

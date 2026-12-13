@@ -40,11 +40,11 @@ It runs on your own computer. macOS, Windows and Linux.
   unsubscribes you have sent, with a rough estimate of the time that saved you.
 - **Moves mail to Trash**, not into the void. If you delete something by
   mistake it is still in your Trash folder.
-- **Knows SimpleLogin**, both simplelogin.io and a server you host yourself. It
-  reads the real sender and the alias from the headers SimpleLogin adds. If you
-  give it an API key it also shows which aliases are switched off, can switch
-  one off for you, and can block a single sender on an alias while the alias
-  keeps working for everyone else.
+- **Knows SimpleLogin and addy.io (AnonAddy)**, the hosted services and servers
+  you run yourself. It reads the real sender and the alias from the headers they
+  add. Give it an API key and it also shows which aliases are switched off, can
+  switch one off for you, and can block a sender. On SimpleLogin a block applies
+  to one alias; addy.io keeps one blocklist for the whole account.
 - **Works with any IMAP mailbox.** Proton Mail (through Bridge), Gmail, iCloud,
   Fastmail, your own server.
 - **Updates itself.** When a new version is published here, the app offers to
@@ -58,11 +58,11 @@ I wrote this for my own mail, so it is built the way I would want it:
 - It only downloads message headers. It never reads the body of an email.
 - Passwords and API keys go in your system keychain, not in a file.
 - The index is a SQLite file in the app's data folder on your machine.
-- With SimpleLogin it only uses the unsubscribe link SimpleLogin delivered,
-  which is rewritten so the sender never learns your real address.
+- For aliased mail it only uses the unsubscribe link your alias service
+  delivered, which is rewritten so the sender never learns your real address.
 
 What the app does talk to: your mail server, a sender's unsubscribe address when
-you tell it to unsubscribe, SimpleLogin if you link it, and GitHub once at
+you tell it to unsubscribe, SimpleLogin or addy.io if you link them, and GitHub once at
 launch to see if there is a newer version.
 
 ## Install
@@ -85,8 +85,10 @@ so the app sends you to the download page instead.
 | iCloud, Fastmail | Use an app-specific password. |
 | Anything else | The IMAP and SMTP server names from your provider. |
 
-SimpleLogin only lets an app read about 1,000 aliases a minute, so the first
-alias refresh on a big account takes a few minutes.
+Both alias services limit how fast an app may ask them things, and AliasSweep
+stays under those limits: about 1,000 aliases a minute on SimpleLogin, and 60
+requests a minute on addy.io. The first alias refresh on a big account takes a
+few minutes.
 
 ## Building it yourself
 
@@ -102,7 +104,7 @@ npm run tauri build    # make an installer for this computer
 which is handy when you only want to work on the design.
 
 ```
-crates/core   the engine: IMAP sync, header parsing, grouping, Trash, unsubscribe, SimpleLogin
+crates/core   the engine: IMAP sync, header parsing, grouping, Trash, unsubscribe, alias services
 src-tauri     the desktop shell (Tauri 2): commands, keychain, updater
 src           the interface (React and TypeScript)
 scripts       fake_imap.py, a tiny IMAP server used by the tests

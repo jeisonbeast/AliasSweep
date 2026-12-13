@@ -69,6 +69,14 @@ fn sender_from_reverse_alias_name(name: &str) -> Option<(String, String)> {
     Some((label, format!("{local}@{domain}").to_lowercase()))
 }
 
+/// addy.io forwards from `alias+sender=their-domain.com@alias-domain`.
+/// Returns the plain alias, `alias@alias-domain`.
+fn alias_from_addy_address(addr: &str) -> Option<String> {
+    let (local, domain) = addr.rsplit_once('@')?;
+    let (base, tag) = local.split_once('+')?;
+    (tag.contains('=') && !base.is_empty()).then(|| format!("{base}@{domain}").to_lowercase())
+}
+
 /// Splits a List-Unsubscribe header into its first https and first mailto method.
 pub fn parse_list_unsubscribe(value: &str) -> (Option<String>, Option<String>) {
     let mut http = None;
@@ -99,6 +107,7 @@ pub fn parse_headers(raw: &[u8], account_email: &str) -> Parsed {
     let get = |name: &str| headers.get_first_value(name).filter(|v| !v.trim().is_empty());
 
     let via_sl = get("X-SimpleLogin-Type").is_some() || get("X-SimpleLogin-Envelope-To").is_some();
+    let via_addy = get("X-AnonAddy-Original-Sender").is_some() || get("X-AnonAddy-Original-From-Header").is_some();
 
     let from = get("From").and_then(|v| first_addr(&v));
     let mut sender = get("X-SimpleLogin-Original-From").and_then(|v| first_addr(&v));
@@ -107,15 +116,40 @@ pub fn parse_headers(raw: &[u8], account_email: &str) -> Parsed {
             sender = sender_from_reverse_alias_name(name);
         }
     }
+    if via_addy {
+        // addy.io keeps the sender's own From line, or at least their address.
+        sender = get("X-AnonAddy-Original-From-Header").and_then(|v| first_addr(&v)).or_else(|| {
+            let addr = get("X-AnonAddy-Original-Sender")?.trim().trim_matches(|c| c == '<' || c == '>').to_lowercase();
+            let shown = from.as_ref().map(|f| f.0.as_str()).unwrap_or("");
+            let name = shown.split(" '").next().unwrap_or("").trim().to_string();
+            addr.contains('@').then_some((name, addr))
+        });
+    }
+
+    // addy.io writes the alias into the From (or Reply-To) address it forwards with.
+    let addy_alias = if via_addy {
+        let reply_to = get("Reply-To").and_then(|v| first_addr(&v));
+        from.as_ref()
+            .and_then(|f| alias_from_addy_address(&f.1))
+            .or_else(|| reply_to.as_ref().and_then(|r| alias_from_addy_address(&r.1)))
+            .or_else(|| from.as_ref().map(|f| f.1.clone()))
+    } else {
+        None
+    };
+
     let (from_name, from_addr) = sender.or(from).unwrap_or_default();
 
-    let alias = get("X-SimpleLogin-Envelope-To")
-        .or_else(|| get("X-Original-To"))
-        .or_else(|| get("Delivered-To"))
-        .or_else(|| get("To"))
-        .and_then(|v| first_addr(&v).map(|(_, a)| a))
+    let alias = addy_alias
+        .or_else(|| {
+            get("X-SimpleLogin-Envelope-To")
+                .or_else(|| get("X-Original-To"))
+                .or_else(|| get("Delivered-To"))
+                .or_else(|| get("To"))
+                .and_then(|v| first_addr(&v).map(|(_, a)| a))
+        })
         .filter(|a| a.contains('@'))
         .unwrap_or_else(|| account_email.to_lowercase());
+    let via_sl = via_sl || via_addy;
 
     let (unsub_http, unsub_mailto) =
         get("List-Unsubscribe").map(|v| parse_list_unsubscribe(&v)).unwrap_or((None, None));
@@ -194,6 +228,28 @@ List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\n";
         assert_eq!(p.unsub_http.as_deref(), Some("https://acme.com/u/1"));
         assert_eq!(p.unsub_mailto.as_deref(), Some("mailto:u@acme.com?subject=unsub"));
         assert!(p.unsub_one_click);
+    }
+
+    #[test]
+    fn addy_forward() {
+        let raw = b"From: \"Acme News 'news at mail.acme.com'\" <shop.x1+news=mail.acme.com@anonaddy.me>\r\n\
+To: shop.x1@anonaddy.me\r\nSubject: Sale\r\n\
+X-AnonAddy-Original-Sender: bounce-123@mail.acme.com\r\n\
+X-AnonAddy-Original-From-Header: Acme News <news@mail.acme.com>\r\n\
+List-Unsubscribe: <https://app.addy.io/api/auth/deactivate/abc?signature=1>\r\n\
+List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\n";
+        let p = parse_headers(raw, "me@proton.me");
+        assert!(p.via_sl);
+        assert_eq!(p.alias, "shop.x1@anonaddy.me");
+        assert_eq!((p.from_name.as_str(), p.from_addr.as_str()), ("Acme News", "news@mail.acme.com"));
+        assert_eq!(p.sender_domain, "acme.com");
+        assert!(p.unsub_one_click);
+
+        // Older setups reply through Reply-To and carry only the envelope sender.
+        let raw = b"From: \"Shop 'hi at shop.io'\" <mailer@anonaddy.me>\r\n\
+Reply-To: a2+hi=shop.io@my.example.org\r\nX-AnonAddy-Original-Sender: hi@shop.io\r\n\r\n";
+        let p = parse_headers(raw, "me@proton.me");
+        assert_eq!((p.alias.as_str(), p.from_addr.as_str(), p.from_name.as_str()), ("a2@my.example.org", "hi@shop.io", "Shop"));
     }
 
     #[test]

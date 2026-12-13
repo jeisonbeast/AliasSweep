@@ -54,6 +54,8 @@ export interface Pair {
   senderBlocked: boolean;
   slEnabled: boolean | null;
   slNote: string | null;
+  /** Which linked alias service owns the alias. */
+  aliasService: AliasServiceKind | null;
 }
 
 export interface ServiceDetail {
@@ -124,8 +126,11 @@ export interface UnsubscribeResult {
   url: string | null;
 }
 
+export type AliasServiceKind = "simplelogin" | "addy";
+
 export interface SlInstance {
   id: number;
+  kind: AliasServiceKind;
   name: string;
   baseUrl: string;
   lastSync?: number | null;

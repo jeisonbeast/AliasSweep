@@ -170,13 +170,18 @@ export default function App() {
   const blockSender = (pair: Pair, block: boolean) =>
     work(block ? "Blocking sender" : "Unblocking sender", async () => {
       await api.slBlockSender(pair.domain, pair.alias, block);
+      const everywhere = pair.aliasService === "addy";
       notify(block
-        ? `${pair.name} is blocked on ${pair.alias}. The alias still works for other senders.`
-        : `${pair.name} can write to ${pair.alias} again.`);
+        ? everywhere
+          ? `${pair.name} is blocked on all your addy.io aliases.`
+          : `${pair.name} is blocked on ${pair.alias}. The alias still works for other senders.`
+        : everywhere
+          ? `${pair.name} is off your addy.io blocklist.`
+          : `${pair.name} can write to ${pair.alias} again.`);
     });
 
   const refreshAliases = async (id: number) => {
-    setBusy("Reading aliases from SimpleLogin, about 1,000 a minute");
+    setBusy("Reading your aliases");
     try {
       const count = await api.slSync(id);
       notify(`Found ${plural(count, "alias", "aliases")}.`);

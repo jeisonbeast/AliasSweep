@@ -1,38 +1,107 @@
-//! Optional link to SimpleLogin (hosted or self-hosted): learn which aliases
-//! exist and switch one off at the source, which stops mail for good.
+//! Optional links to alias services: SimpleLogin and addy.io (AnonAddy),
+//! hosted or self-hosted. They tell the app which aliases exist, and let it
+//! switch an alias off or block a sender at the source.
+//!
+//! Both services limit how fast their API may be called, so everything here
+//! paces itself and waits when told "too many requests".
+//!   SimpleLogin: 50 alias-list requests a minute, 20 aliases each;
+//!                about 100 alias switches an hour.
+//!   addy.io:     60 requests a minute for the whole API, 100 aliases a page.
 
 use crate::model::SlInstance;
 use crate::unsubscribe::http_agent;
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::time::Duration;
 
-#[derive(Deserialize)]
-struct AliasPage {
-    aliases: Vec<ApiAlias>,
+const SL_PAGE_PAUSE: Duration = Duration::from_millis(1300);
+const ADDY_PAUSE: Duration = Duration::from_millis(1100);
+const MAX_WAITS: u32 = 8;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    SimpleLogin,
+    Addy,
 }
 
-#[derive(Deserialize)]
-struct ApiAlias {
-    id: i64,
-    email: String,
-    enabled: bool,
-    #[serde(default)]
-    note: Option<String>,
+impl Kind {
+    fn parse(s: &str) -> Kind {
+        if s == "addy" { Kind::Addy } else { Kind::SimpleLogin }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Kind::SimpleLogin => "SimpleLogin",
+            Kind::Addy => "addy.io",
+        }
+    }
 }
 
-#[derive(Deserialize)]
-struct Toggled {
-    enabled: bool,
+/// One linked account: where it lives and how to sign requests to it.
+struct Remote {
+    kind: Kind,
+    base: String,
+    key: String,
+    agent: ureq::Agent,
 }
 
-fn api_error(e: ureq::Error) -> anyhow::Error {
-    match e {
-        ureq::Error::StatusCode(401) => anyhow!("SimpleLogin rejected the API key."),
-        ureq::Error::StatusCode(429) => anyhow!("SimpleLogin is rate-limiting requests. Try again in a minute."),
-        ureq::Error::StatusCode(code) => anyhow!("SimpleLogin answered with an error ({code})."),
-        other => anyhow!("Couldn't reach SimpleLogin: {other}"),
+enum Call {
+    Get,
+    Post(Option<serde_json::Value>),
+    Delete,
+}
+
+impl Remote {
+    fn new(kind: Kind, base: &str, key: &str) -> Result<Self> {
+        Ok(Self { kind, base: base.trim().trim_end_matches('/').to_string(), key: key.to_string(), agent: http_agent()? })
+    }
+
+    fn sign<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        match self.kind {
+            Kind::SimpleLogin => req.header("Authentication", &self.key),
+            Kind::Addy => req
+                .header("Authorization", &format!("Bearer {}", self.key))
+                .header("Accept", "application/json")
+                .header("X-Requested-With", "XMLHttpRequest"),
+        }
+    }
+
+    fn error(&self, e: ureq::Error) -> anyhow::Error {
+        let name = self.kind.label();
+        match e {
+            ureq::Error::StatusCode(401) | ureq::Error::StatusCode(403) => anyhow!("{name} rejected the API key."),
+            ureq::Error::StatusCode(429) => anyhow!("{name} is rate-limiting requests. Try again in a minute."),
+            ureq::Error::StatusCode(code) => anyhow!("{name} answered with an error ({code})."),
+            other => anyhow!("Couldn't reach {name}: {other}"),
+        }
+    }
+
+    /// Sends one request, waiting and trying again while the service says
+    /// "too many requests". Returns the raw status error for the caller to read.
+    fn send(&self, call: &Call, path: &str) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let url = format!("{}{}", self.base, path);
+        let mut waits = 0;
+        loop {
+            let result = match call {
+                Call::Get => self.sign(self.agent.get(&url)).call(),
+                Call::Delete => self.sign(self.agent.delete(&url)).call(),
+                Call::Post(Some(body)) => self.sign(self.agent.post(&url)).send_json(body),
+                Call::Post(None) => self.sign(self.agent.post(&url)).send_empty(),
+            };
+            match result {
+                Err(ureq::Error::StatusCode(429)) if waits < MAX_WAITS => {
+                    waits += 1;
+                    std::thread::sleep(Duration::from_secs(10 + 5 * waits as u64));
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let mut res = self.send(&Call::Get, path).map_err(|e| self.error(e))?;
+        Ok(res.body_mut().read_json()?)
     }
 }
 
@@ -40,22 +109,35 @@ fn base(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
 }
 
+// ---------- linked accounts ----------
+
 pub fn list_instances(conn: &Connection) -> Result<Vec<SlInstance>> {
     let mut st = conn.prepare(
-        "SELECT i.id, i.name, i.base_url, i.last_sync, (SELECT COUNT(*) FROM sl_aliases a WHERE a.instance_id=i.id) \
+        "SELECT i.id, i.kind, i.name, i.base_url, i.last_sync, (SELECT COUNT(*) FROM sl_aliases a WHERE a.instance_id=i.id) \
          FROM sl_instances i ORDER BY i.id",
     )?;
     let v = st
         .query_map([], |r| {
-            Ok(SlInstance { id: r.get(0)?, name: r.get(1)?, base_url: r.get(2)?, last_sync: r.get(3)?, aliases: r.get(4)? })
+            Ok(SlInstance {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                name: r.get(2)?,
+                base_url: r.get(3)?,
+                last_sync: r.get(4)?,
+                aliases: r.get(5)?,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(v)
 }
 
 pub fn save_instance(conn: &Connection, i: &SlInstance) -> Result<i64> {
+    let kind = if i.kind == "addy" { "addy" } else { "simplelogin" };
     if i.id == 0 {
-        conn.execute("INSERT INTO sl_instances (name, base_url) VALUES (?,?)", params![i.name, base(&i.base_url)])?;
+        conn.execute(
+            "INSERT INTO sl_instances (kind, name, base_url) VALUES (?,?,?)",
+            params![kind, i.name, base(&i.base_url)],
+        )?;
         Ok(conn.last_insert_rowid())
     } else {
         conn.execute("UPDATE sl_instances SET name=?, base_url=? WHERE id=?", params![i.name, base(&i.base_url), i.id])?;
@@ -68,122 +150,232 @@ pub fn delete_instance(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// Checks an API key against an instance; returns the account's email.
-pub fn check_key(base_url: &str, api_key: &str) -> Result<String> {
-    let v: serde_json::Value = http_agent()?
-        .get(&format!("{}/api/user_info", base(base_url)))
-        .header("Authentication", api_key)
-        .call()
-        .map_err(api_error)?
-        .body_mut().read_json()?;
-    Ok(v.get("email").and_then(|e| e.as_str()).unwrap_or("").to_string())
+/// Checks an API key against a server before it is saved.
+pub fn check_key(kind: &str, base_url: &str, api_key: &str) -> Result<()> {
+    let remote = Remote::new(Kind::parse(kind), base_url, api_key)?;
+    let path = match remote.kind {
+        Kind::SimpleLogin => "/api/user_info",
+        Kind::Addy => "/api/v1/api-token-details",
+    };
+    remote.get::<serde_json::Value>(path)?;
+    Ok(())
 }
 
-/// SimpleLogin allows 50 alias-list requests a minute per account, 20 aliases
-/// each, so a large account takes a few minutes. Stay just under that limit.
-const PAGE_PAUSE: Duration = Duration::from_millis(1300);
-const MAX_WAITS: u32 = 8;
+fn remote_for(conn: &Connection, instance_id: i64, api_key: &str) -> Result<Remote> {
+    let (kind, base_url): (String, String) =
+        conn.query_row("SELECT kind, base_url FROM sl_instances WHERE id=?", [instance_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Remote::new(Kind::parse(&kind), &base_url, api_key)
+}
 
-/// GET that waits and tries again when the server says "too many requests".
-fn get_json<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &str, api_key: &str) -> Result<T> {
-    let mut waits = 0;
-    loop {
-        match agent.get(url).header("Authentication", api_key).call() {
-            Ok(mut res) => return Ok(res.body_mut().read_json()?),
-            Err(ureq::Error::StatusCode(429)) if waits < MAX_WAITS => {
-                waits += 1;
-                std::thread::sleep(Duration::from_secs(10 + 5 * waits as u64));
-            }
-            Err(e) => return Err(api_error(e)),
-        }
-    }
+// ---------- reading the alias list ----------
+
+#[derive(Deserialize)]
+struct SlAliasPage {
+    aliases: Vec<SlAlias>,
+}
+
+#[derive(Deserialize)]
+struct SlAlias {
+    id: i64,
+    email: String,
+    enabled: bool,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AddyAliasPage {
+    data: Vec<AddyAlias>,
+    #[serde(default)]
+    meta: Option<AddyMeta>,
+}
+
+#[derive(Deserialize)]
+struct AddyMeta {
+    #[serde(default)]
+    last_page: u64,
+    #[serde(default)]
+    total: u64,
+}
+
+#[derive(Deserialize)]
+struct AddyAlias {
+    id: String,
+    email: String,
+    active: bool,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+struct Found {
+    alias_id: i64,
+    remote_id: Option<String>,
+    email: String,
+    enabled: bool,
+    note: Option<String>,
 }
 
 /// Downloads the full alias list, page by page, saving as it goes so an
 /// interrupted run keeps what it already read. `step` gets (read so far, total).
 /// Returns how many aliases were found.
 pub fn sync_aliases(conn: &mut Connection, instance_id: i64, api_key: &str, step: &dyn Fn(u64, u64)) -> Result<u64> {
-    let base_url: String = conn.query_row("SELECT base_url FROM sl_instances WHERE id=?", [instance_id], |r| r.get(0))?;
-    let agent = http_agent()?;
-    let total = get_json::<serde_json::Value>(&agent, &format!("{base_url}/api/stats"), api_key)
-        .ok()
-        .and_then(|v| v.get("nb_alias").and_then(|n| n.as_u64()))
-        .unwrap_or(0);
-    step(0, total);
-
-    // Rows from this run carry the new stamp; anything older is gone from SimpleLogin.
+    let remote = remote_for(conn, instance_id, api_key)?;
+    // Rows from this run carry the new stamp; anything older is gone from the service.
     let stamp = crate::now();
     let mut found = 0u64;
-    for page in 0.. {
-        if page > 0 {
-            std::thread::sleep(PAGE_PAUSE);
-        }
-        let res: AliasPage = get_json(&agent, &format!("{base_url}/api/v2/aliases?page_id={page}"), api_key)?;
-        if res.aliases.is_empty() {
-            break;
-        }
+    let save = |conn: &mut Connection, rows: Vec<Found>| -> Result<()> {
         let tx = conn.transaction()?;
-        for a in &res.aliases {
+        for a in &rows {
             tx.execute(
-                "INSERT OR REPLACE INTO sl_aliases (instance_id, alias_id, email, enabled, note, seen_at) VALUES (?,?,?,?,?,?)",
-                params![instance_id, a.id, a.email.to_lowercase(), a.enabled, a.note, stamp],
+                "INSERT OR REPLACE INTO sl_aliases (instance_id, alias_id, remote_id, email, enabled, note, seen_at) \
+                 VALUES (?,?,?,?,?,?,?)",
+                params![instance_id, a.alias_id, a.remote_id, a.email.to_lowercase(), a.enabled, a.note, stamp],
             )?;
         }
         tx.commit()?;
-        found += res.aliases.len() as u64;
-        step(found, total.max(found));
+        Ok(())
+    };
+
+    match remote.kind {
+        Kind::SimpleLogin => {
+            let total = remote
+                .get::<serde_json::Value>("/api/stats")
+                .ok()
+                .and_then(|v| v.get("nb_alias").and_then(|n| n.as_u64()))
+                .unwrap_or(0);
+            step(0, total);
+            for page in 0.. {
+                if page > 0 {
+                    std::thread::sleep(SL_PAGE_PAUSE);
+                }
+                let res: SlAliasPage = remote.get(&format!("/api/v2/aliases?page_id={page}"))?;
+                if res.aliases.is_empty() {
+                    break;
+                }
+                found += res.aliases.len() as u64;
+                save(
+                    conn,
+                    res.aliases
+                        .into_iter()
+                        .map(|a| Found { alias_id: a.id, remote_id: None, email: a.email, enabled: a.enabled, note: a.note })
+                        .collect(),
+                )?;
+                step(found, total.max(found));
+            }
+        }
+        Kind::Addy => {
+            step(0, 0);
+            for page in 1.. {
+                if page > 1 {
+                    std::thread::sleep(ADDY_PAUSE);
+                }
+                let res: AddyAliasPage =
+                    remote.get(&format!("/api/v1/aliases?page%5Bnumber%5D={page}&page%5Bsize%5D=100"))?;
+                if res.data.is_empty() {
+                    break;
+                }
+                let (last_page, total) = res.meta.map(|m| (m.last_page, m.total)).unwrap_or((0, 0));
+                found += res.data.len() as u64;
+                save(
+                    conn,
+                    res.data
+                        .into_iter()
+                        .map(|a| Found {
+                            alias_id: 0,
+                            remote_id: Some(a.id),
+                            email: a.email,
+                            enabled: a.active,
+                            note: a.description.filter(|d| !d.is_empty()),
+                        })
+                        .collect(),
+                )?;
+                step(found, total.max(found));
+                if last_page > 0 && page >= last_page {
+                    break;
+                }
+            }
+        }
     }
     conn.execute("DELETE FROM sl_aliases WHERE instance_id=? AND seen_at<?", params![instance_id, stamp])?;
     conn.execute("UPDATE sl_instances SET last_sync=? WHERE id=?", params![crate::now(), instance_id])?;
     Ok(found)
 }
 
-/// Turns an alias on or off at SimpleLogin. Returns the state it ended in.
+// ---------- switching an alias on or off ----------
+
+struct Owned {
+    instance_id: i64,
+    alias_id: i64,
+    remote_id: Option<String>,
+}
+
+fn owner_of(conn: &Connection, email: &str) -> Result<Owned> {
+    conn.query_row(
+        "SELECT instance_id, alias_id, remote_id FROM sl_aliases WHERE email=? LIMIT 1",
+        [email.to_lowercase()],
+        |r| Ok(Owned { instance_id: r.get(0)?, alias_id: r.get(1)?, remote_id: r.get(2)? }),
+    )
+    .map_err(|_| anyhow!("{email} isn't in any linked alias account. Refresh the alias list and try again."))
+}
+
+#[derive(Deserialize)]
+struct Toggled {
+    enabled: bool,
+}
+
+/// Turns an alias on or off at its alias service. Returns the state it ended in.
 pub fn set_alias_enabled(
     conn: &Connection,
     email: &str,
     enabled: bool,
     key_for: &dyn Fn(i64) -> Result<String>,
 ) -> Result<bool> {
-    let found: Option<(i64, i64, String)> = conn
-        .query_row(
-            "SELECT a.instance_id, a.alias_id, i.base_url FROM sl_aliases a JOIN sl_instances i ON i.id=a.instance_id \
-             WHERE a.email=? LIMIT 1",
-            [email.to_lowercase()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok();
-    let (instance_id, alias_id, base_url) = found
-        .ok_or_else(|| anyhow!("{email} isn't in any linked SimpleLogin account. Refresh the alias list and try again."))?;
-    let key = key_for(instance_id)?;
-    let agent = http_agent()?;
-    // The API only offers "toggle", so read the current state first.
-    let current: ApiAlias = get_json(&agent, &format!("{base_url}/api/aliases/{alias_id}"), &key)?;
-    let mut state = current.enabled;
-    if state != enabled {
-        let t: Toggled = agent
-            .post(&format!("{base_url}/api/aliases/{alias_id}/toggle"))
-            .header("Authentication", &key)
-            .send_empty()
-            .map_err(|e| match e {
-                ureq::Error::StatusCode(429) => {
-                    anyhow!("SimpleLogin allows about 100 alias switches an hour. Try again a little later.")
-                }
-                other => api_error(other),
-            })?
-            .body_mut()
-            .read_json()?;
-        state = t.enabled;
-        if !state {
-            crate::db::bump(conn, "aliases_off", 1)?;
+    let owned = owner_of(conn, email)?;
+    let remote = remote_for(conn, owned.instance_id, &key_for(owned.instance_id)?)?;
+    let state = match remote.kind {
+        Kind::SimpleLogin => {
+            // The API only offers "toggle", so read the current state first.
+            let current: SlAlias = remote.get(&format!("/api/aliases/{}", owned.alias_id))?;
+            if current.enabled == enabled {
+                enabled
+            } else {
+                let mut res = remote
+                    .send(&Call::Post(None), &format!("/api/aliases/{}/toggle", owned.alias_id))
+                    .map_err(|e| match e {
+                        ureq::Error::StatusCode(429) => {
+                            anyhow!("SimpleLogin allows about 100 alias switches an hour. Try again a little later.")
+                        }
+                        other => remote.error(other),
+                    })?;
+                res.body_mut().read_json::<Toggled>()?.enabled
+            }
         }
+        Kind::Addy => {
+            let id = owned.remote_id.clone().unwrap_or_default();
+            if enabled {
+                remote
+                    .send(&Call::Post(Some(serde_json::json!({ "id": id }))), "/api/v1/active-aliases")
+                    .map_err(|e| remote.error(e))?;
+            } else {
+                remote.send(&Call::Delete, &format!("/api/v1/active-aliases/{id}")).map_err(|e| remote.error(e))?;
+            }
+            enabled
+        }
+    };
+    let was: bool = conn
+        .query_row("SELECT enabled FROM sl_aliases WHERE instance_id=? AND email=?", params![owned.instance_id, email.to_lowercase()], |r| r.get(0))
+        .unwrap_or(true);
+    if was && !state {
+        crate::db::bump(conn, "aliases_off", 1)?;
     }
     conn.execute(
-        "UPDATE sl_aliases SET enabled=? WHERE instance_id=? AND alias_id=?",
-        params![state, instance_id, alias_id],
+        "UPDATE sl_aliases SET enabled=? WHERE instance_id=? AND email=?",
+        params![state, owned.instance_id, email.to_lowercase()],
     )?;
     Ok(state)
 }
+
+// ---------- blocking a sender ----------
 
 #[derive(Deserialize)]
 struct ContactPage {
@@ -203,9 +395,22 @@ struct BlockToggled {
     block_forward: bool,
 }
 
-/// Blocks (or unblocks) one service on one alias: SimpleLogin stops forwarding
-/// that sender's mail while the alias keeps working for everyone else.
-/// Returns how many of the alias's contacts were switched.
+#[derive(Deserialize)]
+struct AddyBlocklist {
+    data: Vec<AddyBlocked>,
+}
+
+#[derive(Deserialize)]
+struct AddyBlocked {
+    id: serde_json::Value,
+    value: String,
+}
+
+/// Blocks (or unblocks) a service's mail at the alias service.
+///
+/// SimpleLogin blocks per alias: that sender stops reaching this one alias.
+/// addy.io has one blocklist for the whole account, so the sender is blocked
+/// on every alias there. Returns how many entries were changed.
 pub fn set_sender_blocked(
     conn: &Connection,
     service: &str,
@@ -214,75 +419,107 @@ pub fn set_sender_blocked(
     key_for: &dyn Fn(i64) -> Result<String>,
 ) -> Result<u64> {
     let alias = alias.to_lowercase();
-    let found: Option<(i64, i64, String)> = conn
-        .query_row(
-            "SELECT a.instance_id, a.alias_id, i.base_url FROM sl_aliases a JOIN sl_instances i ON i.id=a.instance_id \
-             WHERE a.email=? LIMIT 1",
-            [&alias],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .ok();
-    let (instance_id, alias_id, base_url) = found
-        .ok_or_else(|| anyhow!("{alias} isn't in any linked SimpleLogin account. Refresh the alias list and try again."))?;
-    let key = key_for(instance_id)?;
-    let agent = http_agent()?;
+    let owned = owner_of(conn, &alias)?;
+    let remote = remote_for(conn, owned.instance_id, &key_for(owned.instance_id)?)?;
 
     // The addresses this service has used to write to this alias.
     let mut st = conn.prepare("SELECT DISTINCT from_addr, sender_domain FROM messages WHERE service=? AND alias=?")?;
     let seen: Vec<(String, String)> =
         st.query_map(params![service, alias], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-    let addresses: Vec<&str> = seen.iter().map(|s| s.0.as_str()).collect();
-    let whole_domains: Vec<&str> =
-        if service.contains('@') { Vec::new() } else { seen.iter().map(|s| s.1.as_str()).collect() };
+    let addresses: Vec<&str> = seen.iter().map(|s| s.0.as_str()).filter(|a| a.contains('@')).collect();
 
-    let mut matched = 0u64;
     let mut changed = 0u64;
-    for page in 0.. {
-        if page > 0 {
-            std::thread::sleep(Duration::from_millis(300));
-        }
-        let res: ContactPage =
-            get_json(&agent, &format!("{base_url}/api/aliases/{alias_id}/contacts?page_id={page}"), &key)?;
-        if res.contacts.is_empty() {
-            break;
-        }
-        for c in &res.contacts {
-            let email = c.contact.to_lowercase();
-            let ours = addresses.contains(&email.as_str())
-                || whole_domains.contains(&crate::parse::registrable_domain(&email).as_str());
-            if !ours {
-                continue;
-            }
-            matched += 1;
-            if c.block_forward != blocked {
-                let t: BlockToggled = agent
-                    .post(&format!("{base_url}/api/contacts/{}/toggle", c.id))
-                    .header("Authentication", &key)
-                    .send_empty()
-                    .map_err(api_error)?
-                    .body_mut()
-                    .read_json()?;
-                if t.block_forward == blocked {
-                    changed += 1;
+    // Which local (service, alias) rows the block now covers.
+    let covered: Vec<String>;
+    match remote.kind {
+        Kind::SimpleLogin => {
+            let whole_domains: Vec<&str> =
+                if service.contains('@') { Vec::new() } else { seen.iter().map(|s| s.1.as_str()).collect() };
+            let mut matched = 0u64;
+            for page in 0.. {
+                if page > 0 {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                let res: ContactPage = remote.get(&format!("/api/aliases/{}/contacts?page_id={page}", owned.alias_id))?;
+                if res.contacts.is_empty() {
+                    break;
+                }
+                for c in &res.contacts {
+                    let email = c.contact.to_lowercase();
+                    let ours = addresses.contains(&email.as_str())
+                        || whole_domains.contains(&crate::parse::registrable_domain(&email).as_str());
+                    if !ours {
+                        continue;
+                    }
+                    matched += 1;
+                    if c.block_forward != blocked {
+                        let mut res = remote
+                            .send(&Call::Post(None), &format!("/api/contacts/{}/toggle", c.id))
+                            .map_err(|e| remote.error(e))?;
+                        if res.body_mut().read_json::<BlockToggled>()?.block_forward == blocked {
+                            changed += 1;
+                        }
+                    }
                 }
             }
+            if matched == 0 {
+                return Err(anyhow!("SimpleLogin has no contact for this sender on {alias}, so there is nothing to block."));
+            }
+            covered = vec![alias.clone()];
+        }
+        Kind::Addy => {
+            if addresses.is_empty() {
+                return Err(anyhow!("There is no sender address on record to block."));
+            }
+            for (i, addr) in addresses.iter().take(10).enumerate() {
+                if i > 0 {
+                    std::thread::sleep(ADDY_PAUSE);
+                }
+                if blocked {
+                    let body = serde_json::json!({ "type": "email", "value": addr });
+                    match remote.send(&Call::Post(Some(body)), "/api/v1/blocklist") {
+                        Ok(_) => changed += 1,
+                        Err(ureq::Error::StatusCode(422)) => {} // already on the blocklist
+                        Err(e) => return Err(remote.error(e)),
+                    }
+                } else {
+                    let query = url::form_urlencoded::byte_serialize(addr.as_bytes()).collect::<String>();
+                    let list: AddyBlocklist = remote
+                        .get(&format!("/api/v1/blocklist?filter%5Bsearch%5D={query}&filter%5Btype%5D=email"))?;
+                    for entry in list.data.iter().filter(|e| e.value.eq_ignore_ascii_case(addr)) {
+                        let id = match &entry.id {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        std::thread::sleep(ADDY_PAUSE);
+                        remote.send(&Call::Delete, &format!("/api/v1/blocklist/{id}")).map_err(|e| remote.error(e))?;
+                        changed += 1;
+                    }
+                }
+            }
+            // The blocklist is account-wide: every alias of this service on that account is covered.
+            let mut st = conn.prepare(
+                "SELECT DISTINCT m.alias FROM messages m JOIN sl_aliases a ON a.email=m.alias \
+                 WHERE m.service=? AND a.instance_id=?",
+            )?;
+            covered = st.query_map(params![service, owned.instance_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
         }
     }
-    if matched == 0 {
-        return Err(anyhow!("SimpleLogin has no contact for this sender on {alias}, so there is nothing to block."));
-    }
-    if blocked {
-        let already: bool =
-            conn.prepare("SELECT 1 FROM sl_blocks WHERE service=? AND alias=?")?.exists(params![service, alias])?;
-        if !already {
-            crate::db::bump(conn, "senders_blocked", 1)?;
+
+    for a in &covered {
+        if blocked {
+            let already: bool =
+                conn.prepare("SELECT 1 FROM sl_blocks WHERE service=? AND alias=?")?.exists(params![service, a])?;
+            if !already {
+                crate::db::bump(conn, "senders_blocked", 1)?;
+            }
+            conn.execute(
+                "INSERT OR REPLACE INTO sl_blocks (service, alias, at) VALUES (?,?,?)",
+                params![service, a, crate::now()],
+            )?;
+        } else {
+            conn.execute("DELETE FROM sl_blocks WHERE service=? AND alias=?", params![service, a])?;
         }
-        conn.execute(
-            "INSERT OR REPLACE INTO sl_blocks (service, alias, at) VALUES (?,?,?)",
-            params![service, alias, crate::now()],
-        )?;
-    } else {
-        conn.execute("DELETE FROM sl_blocks WHERE service=? AND alias=?", params![service, alias])?;
     }
     Ok(changed)
 }

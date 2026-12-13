@@ -132,7 +132,7 @@ export function AliasDetailView(p: AliasProps) {
       <div className="organise">
         {d.slEnabled !== null && (
           <button className={`pill ${d.slEnabled ? "" : "is-on"}`} disabled={p.disabled}
-            title="Switches the alias in SimpleLogin. An alias that is off receives nothing."
+            title="Switches the alias at your alias service. An alias that is off receives nothing."
             onClick={() => p.onToggleAlias(d.alias, !d.slEnabled)}>
             {d.slEnabled ? "Turn off alias" : "Alias is off. Turn on"}
           </button>
@@ -234,13 +234,15 @@ function PairRow({ x, mode, peak, open, actions: p, messages, onOpen }: RowProps
             onClick={() => p.onUnsubscribe(target, label, 1)}>Unsubscribe</button>
           {canBlock && (
             <button className="btn btn-small" disabled={p.disabled} onClick={() => p.onBlockSender(x, !x.senderBlocked)}
-              title="SimpleLogin stops forwarding this sender's mail to you. The alias keeps working for everyone else.">
+              title={x.aliasService === "addy"
+                ? "addy.io keeps one blocklist for your whole account, so this sender is blocked on all your addy.io aliases."
+                : "SimpleLogin stops forwarding this sender's mail to this alias. The alias keeps working for everyone else."}>
               {x.senderBlocked ? "Unblock sender" : "Block sender"}
             </button>
           )}
           {mode === "alias" && x.slEnabled !== null && (
             <button className="btn btn-small" disabled={p.disabled} onClick={() => p.onToggleAlias(x.alias, x.slEnabled === false)}
-              title="Switches the alias in SimpleLogin. An alias that is off receives nothing.">
+              title="Switches the alias at your alias service. An alias that is off receives nothing.">
               {x.slEnabled ? "Turn off alias" : "Turn on alias"}
             </button>
           )}

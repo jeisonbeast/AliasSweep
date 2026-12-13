@@ -126,6 +126,13 @@ pub fn open(path: &Path) -> Result<Connection> {
     if !has_column(&conn, "sl_aliases", "seen_at")? {
         conn.execute_batch("ALTER TABLE sl_aliases ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0")?;
     }
+    // Added in 0.4.0: addy.io alongside SimpleLogin. Its alias ids are text.
+    if !has_column(&conn, "sl_instances", "kind")? {
+        conn.execute_batch("ALTER TABLE sl_instances ADD COLUMN kind TEXT NOT NULL DEFAULT 'simplelogin'")?;
+    }
+    if !has_column(&conn, "sl_aliases", "remote_id")? {
+        conn.execute_batch("ALTER TABLE sl_aliases ADD COLUMN remote_id TEXT")?;
+    }
     // Added in 0.3.0: the service a message belongs to, separate from its sender domain.
     if !has_column(&conn, "messages", "service")? {
         conn.execute_batch("ALTER TABLE messages ADD COLUMN service TEXT NOT NULL DEFAULT ''")?;
@@ -477,7 +484,8 @@ fn pairs(conn: &Connection, account_id: Option<i64>, service: Option<&str>, alia
               AND u.status IN ('done','sent') AND x.date > u.at + ?4), \
            EXISTS (SELECT 1 FROM sl_blocks b WHERE b.service=m.service AND b.alias=m.alias), \
            (SELECT s.enabled FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
-           (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1) \
+           (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
+           (SELECT i.kind FROM sl_aliases s JOIN sl_instances i ON i.id=s.instance_id WHERE s.email=m.alias LIMIT 1) \
          FROM messages m LEFT JOIN unsubscribes u ON u.domain=m.service AND u.alias=m.alias \
          WHERE (?1 IS NULL OR m.account_id=?1) AND (?2 IS NULL OR m.service=?2) AND (?3 IS NULL OR m.alias=?3) \
          GROUP BY m.service, m.alias ORDER BY 4 DESC, 1, 3",
@@ -500,6 +508,7 @@ fn pairs(conn: &Connection, account_id: Option<i64>, service: Option<&str>, alia
                 sender_blocked: r.get(10)?,
                 sl_enabled: r.get(11)?,
                 sl_note: r.get(12)?,
+                alias_service: r.get(13)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
