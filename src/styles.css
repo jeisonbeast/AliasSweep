@@ -105,6 +105,16 @@ div.side-item { padding: 0; }
 .status { padding: 2px 4px 4px; }
 .status-text { font-weight: 600; }
 .status-sub { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue { margin-top: 10px; font-size: 12px; }
+.queue-head { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-weight: 600; }
+.queue-head .link { font-size: 11.5px; }
+.queue ul { margin-top: 2px; }
+.queue li { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.queue li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue li .icon-btn { width: 20px; height: 20px; flex: none; }
+.queue-more { padding: 2px 0; color: var(--faint); }
+.queue-note { color: var(--faint); font-size: 11.5px; padding-top: 8px; }
+.status { margin-bottom: 8px; }
 .meter { height: 3px; border-radius: 2px; background: var(--line); margin-top: 7px; overflow: hidden; }
 .meter span { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.2s; }
 .meter.is-indeterminate span { width: 35%; animation: slide 1.1s ease-in-out infinite alternate; }

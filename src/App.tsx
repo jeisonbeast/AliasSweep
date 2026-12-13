@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorText, onProgress, RELEASES_URL } from "./lib/api";
+import { api, errorText, onCloseBlocked, onProgress, RELEASES_URL } from "./lib/api";
 import type {
   Account, Activity, AliasDetail, AliasSummary, Mark, Pair, Progress, ServiceDetail, ServiceSummary,
   SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
@@ -9,8 +9,18 @@ import { Sidebar } from "./components/Sidebar";
 import { ListPane, type View } from "./components/ListPane";
 import { AliasDetailView, ServiceDetailView, type Actions } from "./components/Detail";
 import {
-  AccountDialog, ConfirmAliasOff, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
+  AccountDialog, ConfirmAliasOff, ConfirmQuit, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
 } from "./components/Dialogs";
+
+/** A task waiting its turn or running. Tasks run one at a time, in order. */
+interface Job {
+  id: number;
+  label: string;
+  /** "scan" jobs are not queued twice. */
+  kind?: string;
+  run: (say: (label: string) => void) => Promise<void>;
+  finished: () => void;
+}
 
 type Dialog =
   | { kind: "account"; account: Account | null }
@@ -19,6 +29,7 @@ type Dialog =
   | { kind: "unsubscribe"; targets: Target[]; label: string; aliases: number }
   | { kind: "aliasOff"; targets: Target[]; label: string; aliases: number }
   | { kind: "results"; results: UnsubscribeResult[] }
+  | { kind: "quit" }
   | { kind: "rename"; service: string; current: string; fallback: string }
   | { kind: "merge"; items: { domain: string; name: string; messages: number }[] };
 
@@ -37,7 +48,14 @@ export default function App() {
   const [aliasDetail, setAliasDetail] = useState<AliasDetail | null>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [jobs, setJobs] = useState<{ current: string | null; waiting: { id: number; label: string }[] }>({ current: null, waiting: [] });
+  const [lastResults, setLastResults] = useState<UnsubscribeResult[] | null>(null);
+  const queue = useRef<Job[]>([]);
+  const running = useRef<Job | null>(null);
+  const nextJobId = useRef(1);
+  const busy = jobs.current;
+  const dialogOpen = useRef(false);
+  dialogOpen.current = dialog !== null;
   const [progress, setProgress] = useState<Progress | null>(null);
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
   const [version, setVersion] = useState(0);
@@ -128,21 +146,62 @@ export default function App() {
     setChecked(new Set());
   };
 
-  /** Runs a long task with a status line, and reports failures in plain words. */
-  const work = async (label: string, task: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(label);
+  const publishJobs = useCallback(() => {
+    setJobs({
+      current: running.current?.label ?? null,
+      waiting: queue.current.map((j) => ({ id: j.id, label: j.label })),
+    });
+    api.setPending(queue.current.length + (running.current ? 1 : 0)).catch(() => {});
+  }, []);
+
+  // Always points at the newest loadList, so a finishing task refreshes what is on screen now.
+  const reload = useRef(loadList);
+  reload.current = loadList;
+
+  const pump = useCallback(async () => {
+    if (running.current) return;
+    const job = queue.current.shift();
+    if (!job) return publishJobs();
+    running.current = job;
     setProgress(null);
+    publishJobs();
     try {
-      await task();
+      await job.run((label) => { job.label = label; publishJobs(); });
     } catch (e) {
       notify(errorText(e), true);
     } finally {
-      setBusy(null);
+      running.current = null;
       setProgress(null);
-      await loadList().catch(() => {});
+      job.finished();
+      await reload.current().catch(() => {});
+      publishJobs();
+      pump();
     }
+  }, [publishJobs, notify]);
+
+  /**
+   * Adds a task to the queue. It starts at once if nothing is running, otherwise
+   * it waits its turn, so more work can be lined up while the first is underway.
+   * The promise resolves when the task has finished or was cancelled.
+   */
+  const work = (label: string, task: (say: (label: string) => void) => Promise<void>, kind?: string) =>
+    new Promise<void>((finished) => {
+      const all = [...queue.current, ...(running.current ? [running.current] : [])];
+      if (kind && all.some((j) => j.kind === kind)) return finished();
+      queue.current.push({ id: nextJobId.current++, label, kind, run: task, finished });
+      publishJobs();
+      pump();
+    });
+
+  const cancelWaiting = (id: number | null) => {
+    const drop = queue.current.filter((j) => id === null || j.id === id);
+    queue.current = queue.current.filter((j) => !drop.includes(j));
+    drop.forEach((j) => j.finished());
+    publishJobs();
   };
+
+  // Closing the app with work unfinished: the shell holds the window and we ask.
+  useEffect(() => onCloseBlocked(() => setDialog({ kind: "quit" })), []);
 
   /** Quick local changes (marks, names, merges): no status line, just refresh. */
   const organise = async (task: () => Promise<void>, done?: string) => {
@@ -156,11 +215,11 @@ export default function App() {
   };
 
   const sync = (list: Account[]) =>
-    work("Checking for new mail", async () => {
+    work("Checking for new mail", async (say) => {
       let added = 0;
       const skipped: string[] = [];
       for (const a of list) {
-        setBusy(`Scanning ${a.name}`);
+        say(`Scanning ${a.name}`);
         const result = await api.syncAccount(a.id);
         added += result.added;
         skipped.push(...result.skipped);
@@ -170,40 +229,51 @@ export default function App() {
       notify(skipped.length
         ? `${found} Left out ${plural(skipped.length, "folder")} the mail server wouldn't open: ${skipped.join(", ")}.`
         : found);
-    });
+    }, "scan");
 
-  const runDelete = (targets: Target[]) =>
-    work("Moving to Trash", async () => {
+  const runDelete = (targets: Target[], label: string) => {
+    setChecked(new Set());
+    return work(`Moving ${label} to Trash`, async () => {
       const moved = await api.deleteMail(accountId, targets);
-      setChecked(new Set());
-      notify(`Moved ${plural(moved, "email")} to Trash.`);
+      notify(`Moved ${plural(moved, "email")} from ${label} to Trash.`);
     });
+  };
 
-  const runUnsubscribe = (targets: Target[], alsoDelete: boolean) =>
-    work("Unsubscribing", async () => {
+  const runUnsubscribe = (targets: Target[], alsoDelete: boolean, label: string) => {
+    setChecked(new Set());
+    return work(`Unsubscribing from ${label}`, async (say) => {
       const results = await api.unsubscribe(accountId, targets);
       if (alsoDelete) {
-        setBusy("Moving to Trash");
+        say(`Moving ${label} to Trash`);
         await api.deleteMail(accountId, targets);
       }
-      setChecked(new Set());
-      setDialog({ kind: "results", results });
+      setLastResults(results);
+      const ok = results.filter((r) => r.status === "done" || r.status === "sent").length;
+      const manual = results.filter((r) => r.status === "open").length;
+      // Show the full results unless the user is in the middle of another dialog.
+      if (dialogOpen.current) {
+        notify(`Unsubscribed ${ok} of ${results.length} for ${label}.`
+          + (manual ? ` ${plural(manual, "sender")} need your browser: see "Last unsubscribe results".` : ""));
+      } else {
+        setDialog({ kind: "results", results });
+      }
     });
+  };
 
   const toggleAlias = (alias: string, enable: boolean) =>
-    work(enable ? "Turning alias on" : "Turning alias off", async () => {
+    work(enable ? `Turning on ${alias}` : `Turning off ${alias}`, async () => {
       const state = await api.slSetAlias(alias, enable);
       notify(state ? `${alias} is on again.` : `${alias} is off. It won't receive mail.`);
     });
 
-  const aliasesOff = (targets: Target[], alsoDelete: boolean) =>
-    work("Turning aliases off", async () => {
+  const aliasesOff = (targets: Target[], alsoDelete: boolean, label: string) => {
+    setChecked(new Set());
+    return work(`Turning off aliases for ${label}`, async (say) => {
       const r = await api.slSetAliases(accountId, targets, false);
       if (alsoDelete && !r.stopped) {
-        setBusy("Moving to Trash");
+        say(`Moving ${label} to Trash`);
         await api.deleteMail(accountId, targets);
       }
-      setChecked(new Set());
       if (r.stopped) {
         notify(`Turned off ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still on. ${r.stopped}`
           + (alsoDelete ? " Nothing was moved to Trash." : ""), true);
@@ -211,9 +281,10 @@ export default function App() {
         notify(`Turned off ${plural(r.changed, "alias", "aliases")}. They won't receive mail.`);
       }
     });
+  };
 
   const blockSender = (pair: Pair, block: boolean) =>
-    work(block ? "Blocking sender" : "Unblocking sender", async () => {
+    work(block ? `Blocking ${pair.name}` : `Unblocking ${pair.name}`, async () => {
       await api.slBlockSender(pair.domain, pair.alias, block);
       const everywhere = pair.aliasService === "addy";
       notify(block
@@ -225,18 +296,15 @@ export default function App() {
           : `${pair.name} can write to ${pair.alias} again.`);
     });
 
-  const refreshAliases = async (id: number) => {
-    setBusy("Reading your aliases");
-    try {
-      const count = await api.slSync(id);
-      notify(`Found ${plural(count, "alias", "aliases")}.`);
-    } finally {
-      setBusy(null);
-      setProgress(null);
-      setInstances(await api.slList());
-      await loadList().catch(() => {});
-    }
-  };
+  const refreshAliases = (id: number) =>
+    work("Reading your aliases", async () => {
+      try {
+        const count = await api.slSync(id);
+        notify(`Found ${plural(count, "alias", "aliases")}.`);
+      } finally {
+        setInstances(await api.slList());
+      }
+    });
 
   const checkForUpdate = async () => {
     try {
@@ -248,19 +316,17 @@ export default function App() {
     }
   };
 
-  const installUpdate = async () => {
-    if (busy || !update) return;
-    setBusy(`Downloading version ${update.version}`);
-    setProgress(null);
-    try {
-      await api.installUpdate(); // the app restarts itself when this succeeds
-    } catch (e) {
-      notify(`${errorText(e)} Opening the download page instead.`, true);
-      api.openUrl(RELEASES_URL).catch(() => {});
-    } finally {
-      setBusy(null);
-      setProgress(null);
-    }
+  const installUpdate = () => {
+    if (!update) return;
+    const version = update.version;
+    work(`Downloading version ${version}`, async () => {
+      try {
+        await api.installUpdate(); // the app restarts itself when this succeeds
+      } catch (e) {
+        notify(`${errorText(e)} Opening the download page instead.`, true);
+        api.openUrl(RELEASES_URL).catch(() => {});
+      }
+    }, "update");
   };
 
   const markServices = (list: string[], mark: Mark) =>
@@ -280,10 +346,10 @@ export default function App() {
 
   const first = accounts.length === 0;
   const actions: Actions = {
-    disabled: !!busy, accountId, version,
+    disabled: false, accountId, version,
     onUnsubscribe: (targets, label, pairs) => setDialog({ kind: "unsubscribe", targets, label, aliases: pairs }),
     onDelete: (targets, label, emails) => setDialog({ kind: "delete", targets, label, emails }),
-    onDeleteMessage: (id) => work("Moving to Trash", async () => {
+    onDeleteMessage: (id) => work("Moving 1 email to Trash", async () => {
       await api.deleteMail(accountId, [], [id]);
       notify("Moved 1 email to Trash.");
     }),
@@ -295,6 +361,9 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar accounts={accounts} instances={instances} selected={accountId} busy={busy} progress={progress}
+        waiting={jobs.waiting} onCancelWaiting={cancelWaiting}
+        scanQueued={!!busy && (busy.startsWith("Scanning") || busy === "Checking for new mail")}
+        hasResults={!!lastResults} onShowResults={() => lastResults && setDialog({ kind: "results", results: lastResults })}
         onSelect={(id) => { setAccountId(id); setSelected(null); setChecked(new Set()); }}
         onEditAccount={(account) => setDialog({ kind: "account", account })}
         onSimpleLogin={() => setDialog({ kind: "simplelogin" })}
@@ -374,7 +443,7 @@ export default function App() {
                   <>
                     <h2>Nothing scanned yet</h2>
                     <p>Check for new mail to read your mailbox. Only message headers are read, so even large mailboxes go quickly.</p>
-                    <button className="btn btn-primary" disabled={!!busy} onClick={() => sync(accounts)}>Check for new mail</button>
+                    <button className="btn btn-primary" onClick={() => sync(accounts)}>Check for new mail</button>
                   </>
                 ) : isServices ? (
                   <>
@@ -408,17 +477,20 @@ export default function App() {
       )}
       {dialog?.kind === "delete" && (
         <ConfirmDelete label={dialog.label} emails={dialog.emails} onClose={() => setDialog(null)}
-          onConfirm={() => { const t = dialog.targets; setDialog(null); runDelete(t); }} />
+          onConfirm={() => { const { targets, label } = dialog; setDialog(null); runDelete(targets, label); }} />
       )}
       {dialog?.kind === "unsubscribe" && (
         <ConfirmUnsubscribe label={dialog.label} aliases={dialog.aliases} onClose={() => setDialog(null)}
-          onConfirm={(alsoDelete) => { const t = dialog.targets; setDialog(null); runUnsubscribe(t, alsoDelete); }} />
+          onConfirm={(alsoDelete) => { const { targets, label } = dialog; setDialog(null); runUnsubscribe(targets, alsoDelete, label); }} />
       )}
       {dialog?.kind === "aliasOff" && (
         <ConfirmAliasOff label={dialog.label} aliases={dialog.aliases} onClose={() => setDialog(null)}
-          onConfirm={(alsoDelete) => { const t = dialog.targets; setDialog(null); aliasesOff(t, alsoDelete); }} />
+          onConfirm={(alsoDelete) => { const { targets, label } = dialog; setDialog(null); aliasesOff(targets, alsoDelete, label); }} />
       )}
       {dialog?.kind === "results" && <ResultsDialog results={dialog.results} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "quit" && (
+        <ConfirmQuit tasks={jobs.waiting.length + (busy ? 1 : 0)} onClose={() => setDialog(null)} onQuit={() => api.quit()} />
+      )}
       {dialog?.kind === "rename" && (
         <RenameDialog current={dialog.current} fallback={dialog.fallback} onClose={() => setDialog(null)}
           onSave={(name) => { const s = dialog.service; setDialog(null); organise(() => api.renameService(s, name)); }} />

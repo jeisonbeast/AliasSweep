@@ -41,6 +41,9 @@ It runs on your own computer. macOS, Windows and Linux.
 - **Or skips unsubscribing altogether.** When an alias belongs to a linked
   SimpleLogin or addy.io account, "Turn off alias" appears next to Unsubscribe:
   on one alias, on every alias a service uses, or on everything you ticked.
+- **Doesn't make you wait.** Start a big delete and line up the next ones while
+  it runs. Tasks go one after another in the background, and the app warns you
+  before closing with any of them unfinished.
 - **Moves mail to Trash**, not into the void. If you delete something by
   mistake it is still in your Trash folder.
 - **Knows SimpleLogin and addy.io (AnonAddy)**, the hosted services and servers

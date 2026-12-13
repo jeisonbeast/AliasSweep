@@ -385,6 +385,23 @@ export function ConfirmAliasOff({ label, aliases, onClose, onConfirm }: {
   );
 }
 
+export function ConfirmQuit({ tasks, onClose, onQuit }: { tasks: number; onClose: () => void; onQuit: () => void }) {
+  return (
+    <Modal title={`${plural(tasks, "task")} still to finish`} onClose={onClose}>
+      <div className="modal-body">
+        <p>
+          If you close AliasSweep now, the task in progress stops where it is and anything waiting is cancelled.
+          Nothing is lost: mail that hasn't been moved yet stays where it was, and you can run the tasks again.
+        </p>
+      </div>
+      <footer className="modal-foot">
+        <button className="btn btn-danger btn-left" onClick={onQuit}>Close anyway</button>
+        <button className="btn btn-primary" onClick={onClose}>Keep working</button>
+      </footer>
+    </Modal>
+  );
+}
+
 const STATUS_LABEL: Record<UnsubscribeResult["status"], string> = {
   done: "Unsubscribed", sent: "Email sent", open: "Needs your browser", none: "No option offered", failed: "Didn't work",
 };

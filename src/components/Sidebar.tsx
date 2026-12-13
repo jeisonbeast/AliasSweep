@@ -1,7 +1,7 @@
 import type { Account, Activity, Progress, SlInstance, UpdateInfo } from "../lib/types";
 import { duration, n, SECONDS, secondsSaved } from "../lib/format";
 import { isDesktop } from "../lib/api";
-import { GearIcon, InboxIcon, MaskIcon, PlusIcon, StackIcon, SyncIcon } from "./Icons";
+import { CloseIcon, GearIcon, InboxIcon, MaskIcon, PlusIcon, StackIcon, SyncIcon } from "./Icons";
 
 interface Props {
   accounts: Account[];
@@ -9,6 +9,11 @@ interface Props {
   selected: number | null;
   busy: string | null;
   progress: Progress | null;
+  waiting: { id: number; label: string }[];
+  onCancelWaiting: (id: number | null) => void;
+  scanQueued: boolean;
+  hasResults: boolean;
+  onShowResults: () => void;
   onSelect: (id: number | null) => void;
   onEditAccount: (a: Account | null) => void;
   onSimpleLogin: () => void;
@@ -75,7 +80,7 @@ export function Sidebar(p: Props) {
       )}
 
       <div className="side-foot">
-        {p.busy ? (
+        {p.busy && (
           <div className="status" role="status">
             <div className="status-text">{p.busy}</div>
             {p.progress && p.progress.total > 0 && (
@@ -88,11 +93,33 @@ export function Sidebar(p: Props) {
             <div className={`meter ${pct === null ? "is-indeterminate" : ""}`}>
               <span style={pct === null ? undefined : { width: `${pct}%` }} />
             </div>
+            {p.waiting.length > 0 && (
+              <div className="queue">
+                <div className="queue-head">
+                  <span>Up next ({p.waiting.length})</span>
+                  <button className="link" onClick={() => p.onCancelWaiting(null)}>Cancel all</button>
+                </div>
+                <ul>
+                  {p.waiting.slice(0, 4).map((j) => (
+                    <li key={j.id}>
+                      <span title={j.label}>{j.label}</span>
+                      <button className="icon-btn" onClick={() => p.onCancelWaiting(j.id)} aria-label={`Cancel: ${j.label}`} title="Cancel this task">
+                        <CloseIcon />
+                      </button>
+                    </li>
+                  ))}
+                  {p.waiting.length > 4 && <li className="queue-more">and {p.waiting.length - 4} more</li>}
+                </ul>
+              </div>
+            )}
+            <p className="queue-note">Keep the app open until this finishes. Closing it cancels what hasn't started.</p>
           </div>
-        ) : (
-          <button className="btn btn-quiet btn-block" onClick={p.onSync} disabled={!p.accounts.length}>
-            <SyncIcon /> Check for new mail
-          </button>
+        )}
+        <button className="btn btn-quiet btn-block" onClick={p.onSync} disabled={!p.accounts.length || p.scanQueued}>
+          <SyncIcon /> Check for new mail
+        </button>
+        {p.hasResults && (
+          <button className="btn btn-quiet btn-block" onClick={p.onShowResults}>Last unsubscribe results</button>
         )}
         {p.update && !p.busy && (
           <div className="update">

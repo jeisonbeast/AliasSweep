@@ -52,6 +52,8 @@ export const api = {
   slDelete: (instanceId: number) => call<void>("sl_delete", { instanceId }),
   slSync: (instanceId: number) => call<number>("sl_sync", { instanceId }),
   slSetAlias: (email: string, enabled: boolean) => call<boolean>("sl_set_alias", { email, enabled }),
+  setPending: (count: number) => call<void>("set_pending", { count }),
+  quit: () => call<void>("quit"),
   appVersion: () => call<string>("app_version"),
   checkUpdate: () => call<UpdateInfo | null>("check_update"),
   installUpdate: () => call<void>("install_update"),
@@ -60,6 +62,13 @@ export const api = {
 export function onProgress(handler: (p: Progress) => void): () => void {
   if (!isDesktop) return () => {};
   const unlisten = listen<Progress>("progress", (e) => handler(e.payload));
+  return () => { unlisten.then((f) => f()); };
+}
+
+/** Fires when the user tried to close the app while tasks were unfinished. */
+export function onCloseBlocked(handler: () => void): () => void {
+  if (!isDesktop) return () => {};
+  const unlisten = listen("close-blocked", () => handler());
   return () => { unlisten.then((f) => f()); };
 }
 

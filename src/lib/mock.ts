@@ -191,7 +191,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   list_messages: async ({ domain, alias }): Promise<MessageRow[]> =>
     pairs.filter((p) => hit(p, { domain, alias })).flatMap(messagesFor).sort((a, b) => b.date - a.date),
   delete_mail: async ({ targets, messageIds }) => {
-    await wait(700);
+    await wait(2500);
     let moved = (messageIds as number[]).length;
     for (const t of targets as Target[]) {
       moved += sum(pairs.filter((p) => hit(p, t)));
@@ -254,6 +254,8 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   },
   sl_delete: async ({ instanceId }) => { instances = instances.filter((i) => i.id !== instanceId); },
   sl_sync: async () => { await wait(800); return 3152; },
+  set_pending: async () => undefined,
+  quit: async () => undefined,
   app_version: async () => "0.3.0",
   check_update: async () => null,
   install_update: async () => { await wait(1500); },

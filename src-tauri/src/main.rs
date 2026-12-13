@@ -4,11 +4,15 @@
 use aliassweep_core::model::*;
 use aliassweep_core::{actions, db, simplelogin, sync, unsubscribe as unsub};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
 struct AppState {
     db_path: PathBuf,
+    /// Tasks the window still has running or waiting. While this is above
+    /// zero, closing the app asks first.
+    pending: AtomicUsize,
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -406,6 +410,23 @@ async fn sl_block_sender(state: State<'_, AppState>, service: String, alias: Str
     run(move || simplelogin::set_sender_blocked(&db::connect(&path)?, &service, &alias, blocked, &sl_key)).await
 }
 
+// ---------- closing while work is unfinished ----------
+
+/// The window reports how many tasks are running or waiting.
+#[tauri::command]
+async fn set_pending(state: State<'_, AppState>, count: usize) -> CmdResult<()> {
+    state.pending.store(count, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Closes the app for good, after the user confirmed it.
+#[tauri::command]
+async fn quit(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    state.pending.store(0, Ordering::Relaxed);
+    app.exit(0);
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -414,7 +435,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             let db_path = dir.join("aliassweep.sqlite");
             db::open(&db_path).map_err(|e| e.to_string())?;
-            app.manage(AppState { db_path });
+            app.manage(AppState { db_path, pending: AtomicUsize::new(0) });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -448,8 +469,31 @@ fn main() {
             split_domain,
             app_version,
             check_update,
-            install_update
+            install_update,
+            set_pending,
+            quit
         ])
-        .run(tauri::generate_context!())
-        .expect("AliasSweep failed to start");
+        // Closing the window with tasks unfinished: hold the window open and
+        // let it ask the user first.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let pending = window.state::<AppState>().pending.load(Ordering::Relaxed);
+                if pending > 0 {
+                    api.prevent_close();
+                    let _ = window.emit("close-blocked", pending);
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("AliasSweep failed to start")
+        // The same check for quitting the whole app (Cmd+Q on a Mac).
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                let pending = app.state::<AppState>().pending.load(Ordering::Relaxed);
+                if code.is_none() && pending > 0 {
+                    api.prevent_exit();
+                    let _ = app.emit("close-blocked", pending);
+                }
+            }
+        });
 }
