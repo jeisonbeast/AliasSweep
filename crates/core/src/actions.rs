@@ -1,16 +1,16 @@
 //! Deleting mail. "Delete" always means "move to the account's Trash folder",
 //! so anything removed by mistake can still be recovered in the mail app.
 
-use crate::imap_client::{self, uid_sets};
+use crate::imap_client::{self, uid_sets, MailSession};
 use crate::model::{Progress, Target};
-use crate::{db, with_session};
+use crate::{db, stop_if, Cancel};
 use anyhow::{anyhow, Result};
-use imap::Session;
 use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
 
-const MOVE_CHUNK: usize = 400;
+/// Small enough that the progress count moves every few seconds, even on a
+/// slow bridge.
+const MOVE_CHUNK: usize = 100;
 
 struct Row {
     id: i64,
@@ -45,11 +45,12 @@ fn rows_for_id(conn: &Connection, id: i64) -> Result<Vec<Row>> {
     Ok(v)
 }
 
-fn move_to_trash<T: Read + Write>(
-    s: &mut Session<T>,
+fn move_to_trash(
+    s: &mut MailSession,
     folder: &str,
     trash: &str,
     uids: &[u32],
+    cancel: Cancel,
     mut step: impl FnMut(usize),
 ) -> Result<()> {
     let caps = s.capabilities()?;
@@ -58,6 +59,7 @@ fn move_to_trash<T: Read + Write>(
     drop(caps);
     s.select(folder)?;
     for (set, n) in uid_sets(uids, MOVE_CHUNK) {
+        stop_if(cancel)?;
         if can_move {
             s.uid_mv(&set, trash)?;
         } else {
@@ -83,6 +85,7 @@ pub fn delete(
     message_ids: &[i64],
     password_for: &dyn Fn(i64) -> Result<String>,
     progress: &dyn Fn(Progress),
+    cancel: Cancel,
 ) -> Result<u64> {
     let mut rows = Vec::new();
     for t in targets {
@@ -102,8 +105,11 @@ pub fn delete(
     }
     let total: u64 = plan.values().flat_map(|f| f.values()).map(|v| v.len() as u64).sum();
     let mut done = 0u64;
+    // Say how much there is to do straight away, before the first batch lands.
+    progress(Progress { account_id: 0, phase: "delete".into(), folder: String::new(), done: 0, total });
 
     for (acc_id, folders) in plan {
+        stop_if(cancel)?;
         let acc = db::get_account(conn, acc_id)?;
         let trash: Option<String> = conn
             .query_row("SELECT name FROM folders WHERE account_id=? AND special='trash' LIMIT 1", [acc_id], |r| r.get(0))
@@ -118,19 +124,29 @@ pub fn delete(
                 continue;
             }
             let uids: Vec<u32> = rows.iter().map(|r| r.uid).collect();
-            let result = with_session!(&mut session, s => move_to_trash(s, &folder, &trash, &uids, |n| {
+            let before = done;
+            let result = move_to_trash(&mut session, &folder, &trash, &uids, cancel, |n| {
                 done += n as u64;
                 progress(Progress { account_id: acc_id, phase: "delete".into(), folder: folder.clone(), done, total });
-            }));
-            result.map_err(|e| e.context(format!("While moving mail out of the folder \"{folder}\"")))?;
+            });
+            // Forget what really was moved, even when the run was cut short part-way.
+            let mut sorted: Vec<u32> = uids.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let moved: std::collections::HashSet<u32> = sorted.into_iter().take((done - before) as usize).collect();
             let tx = conn.transaction()?;
-            for r in &rows {
+            for r in rows.iter().filter(|r| moved.contains(&r.uid)) {
                 tx.execute("DELETE FROM messages WHERE id=?", [r.id])?;
             }
-            db::bump(&tx, "trashed", rows.len() as u64)?;
+            db::bump(&tx, "trashed", moved.len() as u64)?;
             tx.commit()?;
+            match result {
+                Ok(()) => {}
+                Err(e) if crate::was_stopped(&e) => return Err(e),
+                Err(e) => return Err(e.context(format!("While moving mail out of the folder \"{folder}\""))),
+            }
         }
-        with_session!(&mut session, s => { let _ = s.logout(); });
+        let _ = session.logout();
     }
     Ok(done)
 }

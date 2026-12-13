@@ -19,7 +19,10 @@ export const api = {
   deleteAccount: (accountId: number) => call<void>("delete_account", { accountId }),
   listFolders: (accountId: number) => call<Folder[]>("list_folders", { accountId }),
   setFolderEnabled: (folderId: number, enabled: boolean) => call<void>("set_folder_enabled", { folderId, enabled }),
-  syncAccount: (accountId: number) => call<{ added: number; removed: number; skipped: string[] }>("sync_account", { accountId }),
+  syncAccount: (accountId: number, taskId: number, fromScratch = false) =>
+    call<{ added: number; removed: number; skipped: string[] }>("sync_account", { accountId, taskId, fromScratch }),
+  /** Asks the running task to stop at its next safe point. */
+  cancelTask: (taskId: number) => call<void>("cancel_task", { taskId }),
   stats: (accountId: number | null) => call<Stats>("stats", { accountId }),
   activity: () => call<Activity>("activity"),
   listServices: (accountId: number | null, search: string) =>
@@ -38,19 +41,19 @@ export const api = {
     call<void>("merge_services", { sources, target, name }),
   separateService: (source: string) => call<void>("separate_service", { source }),
   splitDomain: (domain: string, on: boolean) => call<void>("split_domain", { domain, on }),
-  slSetAliases: (accountId: number | null, targets: Target[], enabled: boolean) =>
-    call<SwitchResult>("sl_set_aliases", { accountId, targets, enabled }),
+  slSetAliases: (accountId: number | null, targets: Target[], enabled: boolean, taskId: number) =>
+    call<SwitchResult>("sl_set_aliases", { accountId, targets, enabled, taskId }),
   slBlockSender: (service: string, alias: string, blocked: boolean) =>
     call<number>("sl_block_sender", { service, alias, blocked }),
-  deleteMail: (accountId: number | null, targets: Target[], messageIds: number[] = []) =>
-    call<number>("delete_mail", { accountId, targets, messageIds }),
-  unsubscribe: (accountId: number | null, targets: Target[]) =>
-    call<UnsubscribeResult[]>("unsubscribe", { accountId, targets }),
+  deleteMail: (accountId: number | null, targets: Target[], messageIds: number[], taskId: number) =>
+    call<number>("delete_mail", { accountId, targets, messageIds, taskId }),
+  unsubscribe: (accountId: number | null, targets: Target[], taskId: number) =>
+    call<UnsubscribeResult[]>("unsubscribe", { accountId, targets, taskId }),
   openUrl: (url: string) => call<void>("open_url", { url }),
   slList: () => call<SlInstance[]>("sl_list"),
   slSave: (instance: SlInstance, apiKey: string | null) => call<number>("sl_save", { instance, apiKey }),
   slDelete: (instanceId: number) => call<void>("sl_delete", { instanceId }),
-  slSync: (instanceId: number) => call<number>("sl_sync", { instanceId }),
+  slSync: (instanceId: number, taskId: number) => call<number>("sl_sync", { instanceId, taskId }),
   slSetAlias: (email: string, enabled: boolean) => call<boolean>("sl_set_alias", { email, enabled }),
   getSettings: () => call<Record<string, string>>("get_settings"),
   setSetting: (key: string, value: string) => call<void>("set_setting", { key, value }),

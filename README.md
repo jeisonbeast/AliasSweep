@@ -17,6 +17,8 @@ It runs on your own computer. macOS, Windows and Linux.
 
 ![Alias view](docs/screenshot-aliases.png)
 
+![Tasks lined up and running](docs/screenshot-queue.png)
+
 ## What it does
 
 - **Groups mail by service.** Mail from `mailer.netflix.com` and
@@ -42,8 +44,11 @@ It runs on your own computer. macOS, Windows and Linux.
   SimpleLogin or addy.io account, "Turn off alias" appears next to Unsubscribe:
   on one alias, on every alias a service uses, or on everything you ticked.
 - **Doesn't make you wait.** Start a big delete and line up the next ones while
-  it runs. Tasks go one after another in the background, and the app warns you
-  before closing with any of them unfinished.
+  it runs. Tasks go one after another in the background, each can be stopped,
+  and the app warns you before closing with any of them unfinished.
+- **Scans on its own if you want.** It can check for new mail when it opens and
+  every so often after that. Connections give up after two minutes of silence,
+  so a stuck server never hangs the app.
 - **Moves mail to Trash**, not into the void. If you delete something by
   mistake it is still in your Trash folder.
 - **Knows SimpleLogin and addy.io (AnonAddy)**, the hosted services and servers
@@ -96,6 +101,12 @@ stays under those limits: about 1,000 aliases a minute on SimpleLogin, and 60
 requests a minute on addy.io. The first alias refresh on a big account takes a
 few minutes.
 
+### Beta versions
+
+New features land in beta versions first. To get them, open Settings in the app
+and choose "Beta versions too". Betas are listed on the releases page as
+pre-releases. They are less tested, so expect the odd rough edge.
+
 ## Building it yourself
 
 ```sh
@@ -129,6 +140,9 @@ Change the version number in `src-tauri/tauri.conf.json` (and `package.json` and
 the two `Cargo.toml` files to match) and push to `main`. The workflow builds
 every platform, signs the update files, publishes the release, and installed
 copies pick it up. This needs the repo secret `TAURI_SIGNING_PRIVATE_KEY`.
+
+A version with a suffix, such as `0.7.0-beta.1`, is published as a pre-release
+and only offered to people who chose beta versions.
 
 ## Things to know
 

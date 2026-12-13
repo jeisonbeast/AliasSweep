@@ -79,6 +79,7 @@ marks.set("paypal.com", "keep");
 marks.set("zoom.us", "done");
 
 const settings: Record<string, string> = {};
+const stopped = new Set<number>();
 const totals = { trashed: 4812, unsubscribed: 137, linksOpened: 9, aliasesOff: 21, sendersBlocked: 6 };
 const nameOf = (domain: string) => names.get(domain) ?? derived(domain);
 const wait = (ms = 250) => new Promise((r) => setTimeout(r, ms));
@@ -191,8 +192,11 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   },
   list_messages: async ({ domain, alias }): Promise<MessageRow[]> =>
     pairs.filter((p) => hit(p, { domain, alias })).flatMap(messagesFor).sort((a, b) => b.date - a.date),
-  delete_mail: async ({ targets, messageIds }) => {
-    await wait(2500);
+  delete_mail: async ({ targets, messageIds, taskId }) => {
+    for (let i = 0; i < 10; i++) {
+      await wait(250);
+      if (stopped.has(taskId)) throw "Stopped.";
+    }
     let moved = (messageIds as number[]).length;
     for (const t of targets as Target[]) {
       moved += sum(pairs.filter((p) => hit(p, t)));
@@ -257,6 +261,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   sl_sync: async () => { await wait(800); return 3152; },
   get_settings: async () => ({ ...settings }),
   set_setting: async ({ key, value }) => { settings[key] = value; },
+  cancel_task: async ({ taskId }) => { stopped.add(taskId); },
   set_pending: async () => undefined,
   quit: async () => undefined,
   app_version: async () => "0.3.0",

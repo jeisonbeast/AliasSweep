@@ -4,7 +4,9 @@
 use aliassweep_core::model::*;
 use aliassweep_core::{actions, db, simplelogin, sync, unsubscribe as unsub};
 use std::path::PathBuf;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -13,6 +15,17 @@ struct AppState {
     /// Tasks the window still has running or waiting. While this is above
     /// zero, closing the app asks first.
     pending: AtomicUsize,
+    /// Tasks the user asked to stop, by the id the window gave them.
+    stopped: Arc<Mutex<HashSet<u64>>>,
+}
+
+/// Builds the "should I stop?" question a long task asks between steps.
+fn stopper(state: &State<'_, AppState>, task_id: Option<u64>) -> impl Fn() -> bool + Send + Sync + 'static {
+    let stopped = state.stopped.clone();
+    move || match task_id {
+        Some(id) => stopped.lock().map(|set| set.contains(&id)).unwrap_or(false),
+        None => false,
+    }
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -117,17 +130,43 @@ async fn set_folder_enabled(state: State<'_, AppState>, folder_id: i64, enabled:
 }
 
 #[tauri::command]
-async fn sync_account(app: AppHandle, state: State<'_, AppState>, account_id: i64) -> CmdResult<sync::SyncSummary> {
+async fn sync_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: i64,
+    task_id: Option<u64>,
+    from_scratch: Option<bool>,
+) -> CmdResult<sync::SyncSummary> {
     let path = state.db_path.clone();
+    let stop = stopper(&state, task_id);
     run(move || {
         let mut conn = db::connect(&path)?;
         let account = db::get_account(&conn, account_id)?;
         let password = account_password(account_id)?;
-        sync::sync_account(&mut conn, &account, &password, &|p| {
-            let _ = app.emit("progress", p);
-        })
+        if from_scratch == Some(true) {
+            // Forget what was read before, so every message is read again with today's rules.
+            sync::forget_mail(&conn, account_id)?;
+        }
+        sync::sync_account(
+            &mut conn,
+            &account,
+            &password,
+            &|p| {
+                let _ = app.emit("progress", p);
+            },
+            &stop,
+        )
     })
     .await
+}
+
+/// Asks a running task to stop at its next safe point.
+#[tauri::command]
+async fn cancel_task(state: State<'_, AppState>, task_id: u64) -> CmdResult<()> {
+    if let Ok(mut set) = state.stopped.lock() {
+        set.insert(task_id);
+    }
+    Ok(())
 }
 
 // ---------- browsing ----------
@@ -225,13 +264,23 @@ async fn delete_mail(
     account_id: Option<i64>,
     targets: Vec<Target>,
     message_ids: Vec<i64>,
+    task_id: Option<u64>,
 ) -> CmdResult<u64> {
     let path = state.db_path.clone();
+    let stop = stopper(&state, task_id);
     run(move || {
         let mut conn = db::connect(&path)?;
-        actions::delete(&mut conn, account_id, &targets, &message_ids, &account_password, &|p| {
-            let _ = app.emit("progress", p);
-        })
+        actions::delete(
+            &mut conn,
+            account_id,
+            &targets,
+            &message_ids,
+            &account_password,
+            &|p| {
+                let _ = app.emit("progress", p);
+            },
+            &stop,
+        )
     })
     .await
 }
@@ -242,16 +291,25 @@ async fn unsubscribe(
     state: State<'_, AppState>,
     account_id: Option<i64>,
     targets: Vec<Target>,
+    task_id: Option<u64>,
 ) -> CmdResult<Vec<UnsubscribeResult>> {
     let path = state.db_path.clone();
+    let stop = stopper(&state, task_id);
     run(move || {
         let conn = db::connect(&path)?;
-        unsub::unsubscribe(&conn, account_id, &targets, &account_password, &|done, total| {
-            let _ = app.emit(
-                "progress",
-                Progress { account_id: 0, phase: "unsubscribe".into(), folder: String::new(), done, total },
-            );
-        })
+        unsub::unsubscribe(
+            &conn,
+            account_id,
+            &targets,
+            &account_password,
+            &|done, total| {
+                let _ = app.emit(
+                    "progress",
+                    Progress { account_id: 0, phase: "unsubscribe".into(), folder: String::new(), done, total },
+                );
+            },
+            &stop,
+        )
     })
     .await
 }
@@ -303,17 +361,24 @@ async fn sl_delete(state: State<'_, AppState>, instance_id: i64) -> CmdResult<()
 }
 
 #[tauri::command]
-async fn sl_sync(app: AppHandle, state: State<'_, AppState>, instance_id: i64) -> CmdResult<u64> {
+async fn sl_sync(app: AppHandle, state: State<'_, AppState>, instance_id: i64, task_id: Option<u64>) -> CmdResult<u64> {
     let path = state.db_path.clone();
+    let stop = stopper(&state, task_id);
     run(move || {
         let mut conn = db::connect(&path)?;
         let key = sl_key(instance_id)?;
-        simplelogin::sync_aliases(&mut conn, instance_id, &key, &|done, total| {
-            let _ = app.emit(
-                "progress",
-                Progress { account_id: 0, phase: "aliases".into(), folder: String::new(), done, total },
-            );
-        })
+        simplelogin::sync_aliases(
+            &mut conn,
+            instance_id,
+            &key,
+            &|done, total| {
+                let _ = app.emit(
+                    "progress",
+                    Progress { account_id: 0, phase: "aliases".into(), folder: String::new(), done, total },
+                );
+            },
+            &stop,
+        )
     })
     .await
 }
@@ -437,15 +502,25 @@ async fn sl_set_aliases(
     account_id: Option<i64>,
     targets: Vec<Target>,
     enabled: bool,
+    task_id: Option<u64>,
 ) -> CmdResult<simplelogin::SwitchResult> {
     let path = state.db_path.clone();
+    let stop = stopper(&state, task_id);
     run(move || {
-        simplelogin::set_aliases_enabled(&db::connect(&path)?, account_id, &targets, enabled, &sl_key, &|done, total| {
-            let _ = app.emit(
-                "progress",
-                Progress { account_id: 0, phase: "switch".into(), folder: String::new(), done, total },
-            );
-        })
+        simplelogin::set_aliases_enabled(
+            &db::connect(&path)?,
+            account_id,
+            &targets,
+            enabled,
+            &sl_key,
+            &|done, total| {
+                let _ = app.emit(
+                    "progress",
+                    Progress { account_id: 0, phase: "switch".into(), folder: String::new(), done, total },
+                );
+            },
+            &stop,
+        )
     })
     .await
 }
@@ -481,7 +556,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             let db_path = dir.join("aliassweep.sqlite");
             db::open(&db_path).map_err(|e| e.to_string())?;
-            app.manage(AppState { db_path, pending: AtomicUsize::new(0) });
+            app.manage(AppState { db_path, pending: AtomicUsize::new(0), stopped: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -491,6 +566,7 @@ fn main() {
             list_folders,
             set_folder_enabled,
             sync_account,
+            cancel_task,
             stats,
             activity,
             list_services,

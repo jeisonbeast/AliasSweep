@@ -115,6 +115,11 @@ div.side-item { padding: 0; }
 .queue-more { padding: 2px 0; color: var(--faint); }
 .queue-note { color: var(--faint); font-size: 11.5px; padding-top: 8px; }
 .status { margin-bottom: 8px; }
+.status-top { display: flex; align-items: flex-start; gap: 8px; }
+.status-top .status-text { flex: 1; min-width: 0; }
+.status-sub { display: flex; gap: 8px; }
+.status-time { margin-left: auto; color: var(--faint); }
+.btn-left-self { justify-self: start; }
 .meter { height: 3px; border-radius: 2px; background: var(--line); margin-top: 7px; overflow: hidden; }
 .meter span { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.2s; }
 .meter.is-indeterminate span { width: 35%; animation: slide 1.1s ease-in-out infinite alternate; }

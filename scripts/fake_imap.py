@@ -3,7 +3,8 @@
 
 Speaks just enough IMAP (plain socket, any login accepted) for sync and
 delete: CAPABILITY, LOGIN, LIST, SELECT, UID SEARCH/FETCH/MOVE, LOGOUT.
-Usage: fake_imap.py [port]
+Usage: fake_imap.py [port] [cert.pem key.pem [implicit]]
+With a certificate it offers STARTTLS; add "implicit" to speak TLS from the first byte.
 """
 import re
 import socketserver
@@ -42,15 +43,29 @@ class Handler(socketserver.StreamRequestHandler):
     def send(self, data):
         self.wfile.write(data if isinstance(data, bytes) else data.encode())
 
+    def secure(self):
+        self.request = TLS.wrap_socket(self.request, server_side=True)
+        self.rfile = self.request.makefile("rb")
+        self.wfile = self.request.makefile("wb", 0)
+
     def handle(self):
+        if TLS and IMPLICIT:
+            self.secure()
         self.send("* OK fake IMAP ready\r\n")
         box = None
-        for raw in self.rfile:
+        while True:
+            raw = self.rfile.readline()
+            if not raw:
+                return
             line = raw.decode().strip()
             if not line:
                 continue
             tag, _, rest = line.partition(" ")
             cmd = rest.upper()
+            if cmd.startswith("STARTTLS") and TLS:
+                self.send(f"{tag} OK begin TLS\r\n")
+                self.secure()
+                continue
             if cmd.startswith("CAPABILITY"):
                 self.send("* CAPABILITY IMAP4rev1 MOVE UIDPLUS SPECIAL-USE\r\n")
             elif cmd.startswith("LOGIN"):
@@ -73,7 +88,8 @@ class Handler(socketserver.StreamRequestHandler):
                 spec = rest.split(" ")[2]
                 for n, uid in enumerate(expand(spec, list(BOXES[box])), 1):
                     body = BOXES[box][uid]
-                    self.send(f"* {n} FETCH (UID {uid} FLAGS (\\Seen) BODY[HEADER] {{{len(body)}}}\r\n")
+                    part = "HEADER.FIELDS (FROM TO SUBJECT)" if "HEADER.FIELDS" in cmd else "HEADER"
+                    self.send(f"* {n} FETCH (UID {uid} FLAGS (\\Seen) BODY[{part}] {{{len(body)}}}\r\n")
                     self.send(body)
                     self.send(")\r\n")
             elif cmd.startswith("UID MOVE"):
@@ -87,8 +103,16 @@ class Handler(socketserver.StreamRequestHandler):
                 return
             self.send(f"{tag} OK done\r\n")
 
+TLS = None
+IMPLICIT = False
+
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 11143
+    if len(sys.argv) > 3:
+        import ssl
+        TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        TLS.load_cert_chain(sys.argv[2], sys.argv[3])
+        IMPLICIT = len(sys.argv) > 4
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     with socketserver.ThreadingTCPServer(("127.0.0.1", port), Handler) as srv:
         srv.serve_forever()

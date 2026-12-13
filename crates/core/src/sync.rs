@@ -1,17 +1,28 @@
 //! Header-only mailbox sync. Message bodies are never downloaded.
 
-use crate::imap_client::{self, uid_sets};
+use crate::imap_client::{self, uid_sets, MailSession};
 use crate::model::{Account, Progress};
-use crate::{db, parse, with_session};
+use crate::{db, parse, stop_if, Cancel};
 use anyhow::Result;
-use imap::types::{Flag, NameAttribute};
-use imap::Session;
+use imap::types::Flag;
+use imap_proto::NameAttribute;
 use rusqlite::{params, Connection};
 use std::collections::HashSet;
-use std::io::{Read, Write};
 
-const FETCH_QUERY: &str = "(UID FLAGS BODY.PEEK[HEADER])";
+/// Only the header lines the app reads. Asking for these instead of every
+/// header makes the first scan of a large mailbox much lighter.
+const WANTED_FIELDS: &str = "From To Cc Reply-To Subject Date Message-ID Delivered-To X-Original-To \
+List-Unsubscribe List-Unsubscribe-Post X-SimpleLogin-Type X-SimpleLogin-Envelope-To \
+X-SimpleLogin-Original-From X-AnonAddy-Original-Sender X-AnonAddy-Original-From-Header";
 const FETCH_CHUNK: usize = 250;
+
+fn fetch_query(only_wanted: bool) -> String {
+    if only_wanted {
+        format!("(UID FLAGS BODY.PEEK[HEADER.FIELDS ({WANTED_FIELDS})])")
+    } else {
+        "(UID FLAGS BODY.PEEK[HEADER])".to_string()
+    }
+}
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct SyncSummary {
@@ -24,18 +35,16 @@ pub struct SyncSummary {
 
 fn special_use(name: &str, attrs: &[NameAttribute]) -> Option<&'static str> {
     for a in attrs {
-        if let NameAttribute::Custom(c) = a {
-            match c.to_lowercase().as_str() {
-                "\\trash" => return Some("trash"),
-                "\\junk" => return Some("junk"),
-                "\\sent" => return Some("sent"),
-                "\\drafts" => return Some("drafts"),
-                "\\all" => return Some("all"),
-                "\\archive" => return Some("archive"),
-                "\\flagged" => return Some("flagged"),
-                "\\important" => return Some("important"),
-                _ => {}
-            }
+        match a {
+            NameAttribute::Trash => return Some("trash"),
+            NameAttribute::Junk => return Some("junk"),
+            NameAttribute::Sent => return Some("sent"),
+            NameAttribute::Drafts => return Some("drafts"),
+            NameAttribute::All => return Some("all"),
+            NameAttribute::Archive => return Some("archive"),
+            NameAttribute::Flagged => return Some("flagged"),
+            NameAttribute::Extension(c) if c.eq_ignore_ascii_case("\\Important") => return Some("important"),
+            _ => {}
         }
     }
     let leaf = name.rsplit(['/', '.']).next().unwrap_or(name).to_lowercase();
@@ -62,13 +71,13 @@ fn enabled_by_default(name: &str, special: Option<&str>) -> bool {
     matches!(special, None | Some("archive"))
 }
 
-fn refresh_folders<T: Read + Write>(s: &mut Session<T>, conn: &Connection, account_id: i64) -> Result<()> {
+fn refresh_folders(s: &mut MailSession, conn: &Connection, account_id: i64) -> Result<()> {
     let names = s.list(Some(""), Some("*"))?;
     let mut seen = Vec::new();
     for n in names.iter() {
         let unusable = n.attributes().iter().any(|a| match a {
             NameAttribute::NoSelect => true,
-            NameAttribute::Custom(c) => c.eq_ignore_ascii_case("\\NonExistent") || c.eq_ignore_ascii_case("\\Noselect"),
+            NameAttribute::Extension(c) => c.eq_ignore_ascii_case("\\NonExistent"),
             _ => false,
         });
         if unusable {
@@ -94,16 +103,24 @@ fn refresh_folders<T: Read + Write>(s: &mut Session<T>, conn: &Connection, accou
     Ok(())
 }
 
-fn sync_folder<T: Read + Write>(
-    s: &mut Session<T>,
+struct Scan<'a> {
+    acc: &'a Account,
+    progress: &'a dyn Fn(Progress),
+    cancel: Cancel<'a>,
+    summary: SyncSummary,
+    /// Set to false if this server doesn't answer the lighter request properly.
+    only_wanted: bool,
+}
+
+fn sync_folder(
+    s: &mut MailSession,
     conn: &mut Connection,
-    acc: &Account,
+    scan: &mut Scan,
     folder_id: i64,
     folder: &str,
     stored_validity: Option<i64>,
-    progress: &dyn Fn(Progress),
-    summary: &mut SyncSummary,
 ) -> Result<()> {
+    let acc = scan.acc;
     let mailbox = s.select(folder)?;
     let validity = mailbox.uid_validity.map(|v| v as i64);
     if stored_validity.is_some() && stored_validity != validity {
@@ -126,7 +143,7 @@ fn sync_folder<T: Read + Write>(
             tx.execute("DELETE FROM messages WHERE folder_id=? AND uid=?", params![folder_id, uid])?;
         }
         tx.commit()?;
-        summary.removed += gone.len() as u64;
+        scan.summary.removed += gone.len() as u64;
     }
 
     let missing: Vec<u32> = on_server.difference(&stored).copied().collect();
@@ -134,11 +151,18 @@ fn sync_folder<T: Read + Write>(
     let mut done = 0u64;
     let resolver = db::ServiceResolver::load(conn)?;
     let report = |done: u64| {
-        progress(Progress { account_id: acc.id, phase: "sync".into(), folder: folder.to_string(), done, total })
+        (scan.progress)(Progress { account_id: acc.id, phase: "sync".into(), folder: folder.to_string(), done, total })
     };
     report(0);
     for (set, n) in uid_sets(&missing, FETCH_CHUNK) {
-        let fetched = s.uid_fetch(&set, FETCH_QUERY)?;
+        stop_if(scan.cancel)?;
+        let mut fetched = s.uid_fetch(&set, fetch_query(scan.only_wanted))?;
+        if scan.only_wanted && !fetched.is_empty() && fetched.iter().all(|f| f.header().is_none()) {
+            // This server didn't return the lighter request in a form we can read.
+            // Ask for the full headers instead, from here on.
+            scan.only_wanted = false;
+            fetched = s.uid_fetch(&set, fetch_query(false))?;
+        }
         let tx = conn.transaction()?;
         {
             let mut ins = tx.prepare(
@@ -156,9 +180,10 @@ fn sync_folder<T: Read + Write>(
                 let seen = f.flags().iter().any(|fl| matches!(fl, Flag::Seen));
                 ins.execute(params![
                     acc.id, folder_id, uid, dedup, p.date.unwrap_or(0), p.subject, p.from_name, p.from_addr,
-                    p.sender_domain, resolver.resolve(&p.sender_domain, &p.from_addr), p.alias, p.via_sl, p.unsub_http, p.unsub_mailto, p.unsub_one_click, seen
+                    p.sender_domain, resolver.resolve(&p.sender_domain, &p.from_addr), p.alias, p.via_sl,
+                    p.unsub_http, p.unsub_mailto, p.unsub_one_click, seen
                 ])?;
-                summary.added += 1;
+                scan.summary.added += 1;
             }
         }
         tx.commit()?;
@@ -168,54 +193,55 @@ fn sync_folder<T: Read + Write>(
     Ok(())
 }
 
-fn run<T: Read + Write>(
-    s: &mut Session<T>,
+/// Checks the credentials and returns how many folders the server offers.
+pub fn test_connection(acc: &Account, password: &str) -> Result<usize> {
+    let mut s = imap_client::connect(acc, password)?;
+    let n = s.list(Some(""), Some("*"))?.len();
+    let _ = s.logout();
+    Ok(n)
+}
+
+/// Brings the local index up to date with the mailbox. Stops cleanly, keeping
+/// what it has read so far, when `cancel` says so.
+pub fn sync_account(
     conn: &mut Connection,
     acc: &Account,
+    password: &str,
     progress: &dyn Fn(Progress),
+    cancel: Cancel,
 ) -> Result<SyncSummary> {
-    let mut summary = SyncSummary::default();
+    let mut s = imap_client::connect(acc, password)?;
+    let mut scan = Scan { acc, progress, cancel, summary: SyncSummary::default(), only_wanted: true };
     progress(Progress { account_id: acc.id, phase: "folders".into(), folder: String::new(), done: 0, total: 0 });
-    refresh_folders(s, conn, acc.id)?;
+    refresh_folders(&mut s, conn, acc.id)?;
     let folders: Vec<(i64, String, Option<i64>)> = {
         let mut st = conn.prepare("SELECT id, name, uidvalidity FROM folders WHERE account_id=? AND enabled=1 ORDER BY name")?;
         let v = st.query_map([acc.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         v
     };
     for (id, name, validity) in folders {
-        match sync_folder(s, conn, acc, id, &name, validity, progress, &mut summary) {
+        stop_if(cancel)?;
+        match sync_folder(&mut s, conn, &mut scan, id, &name, validity) {
             Ok(()) => {}
             // The server answered "no" for this one folder (it was removed, or is
             // only a container for other folders). Skip it and carry on.
             Err(e) if matches!(e.downcast_ref::<imap::Error>(), Some(imap::Error::No(_))) => {
                 conn.execute("DELETE FROM messages WHERE folder_id=?", [id])?;
-                summary.skipped.push(name);
+                scan.summary.skipped.push(name);
             }
+            Err(e) if crate::was_stopped(&e) => return Err(e),
             Err(e) => return Err(e.context(format!("While scanning the folder \"{name}\""))),
         }
     }
     conn.execute("UPDATE accounts SET last_sync=? WHERE id=?", params![crate::now(), acc.id])?;
     let _ = s.logout();
-    Ok(summary)
+    Ok(scan.summary)
 }
 
-/// Checks the credentials and returns how many folders the server offers.
-pub fn test_connection(acc: &Account, password: &str) -> Result<usize> {
-    let mut session = imap_client::connect(acc, password)?;
-    let n = with_session!(&mut session, s => {
-        let n = s.list(Some(""), Some("*"))?.len();
-        let _ = s.logout();
-        n
-    });
-    Ok(n)
-}
-
-pub fn sync_account(
-    conn: &mut Connection,
-    acc: &Account,
-    password: &str,
-    progress: &dyn Fn(Progress),
-) -> Result<SyncSummary> {
-    let mut session = imap_client::connect(acc, password)?;
-    with_session!(&mut session, s => run(s, conn, acc, progress))
+/// Forgets everything read from this mailbox so the next scan starts over.
+/// Marks, merges, names and unsubscribe history are kept.
+pub fn forget_mail(conn: &Connection, account_id: i64) -> Result<()> {
+    conn.execute("DELETE FROM messages WHERE account_id=?", [account_id])?;
+    conn.execute("UPDATE folders SET uidvalidity=NULL WHERE account_id=?", [account_id])?;
+    Ok(())
 }

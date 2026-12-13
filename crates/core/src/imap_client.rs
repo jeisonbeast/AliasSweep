@@ -1,25 +1,26 @@
+//! Connecting to a mailbox. Every connection has time limits, so a server
+//! that stops answering can never leave a task hanging forever.
+
 use crate::model::Account;
-use anyhow::{anyhow, Context, Result};
-use imap::Session;
-use native_tls::{TlsConnector, TlsStream};
-use std::net::TcpStream;
+use anyhow::{anyhow, bail, Context, Result};
+use native_tls::TlsConnector;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
 
-/// A logged-in IMAP session over either TLS or a plain socket.
-pub enum AnySession {
-    Tls(Session<TlsStream<TcpStream>>),
-    Plain(Session<TcpStream>),
-}
+/// How long to wait for the server to accept the connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the server may stay silent mid-conversation. Generous, because a
+/// search of a very large folder can take a while to come back.
+const READ_TIMEOUT: Duration = Duration::from_secs(120);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Runs the same generic code against whichever kind of session we hold.
-#[macro_export]
-macro_rules! with_session {
-    ($s:expr, $x:ident => $body:expr) => {
-        match $s {
-            $crate::imap_client::AnySession::Tls($x) => $body,
-            $crate::imap_client::AnySession::Plain($x) => $body,
-        }
-    };
-}
+/// A plain or encrypted connection; the rest of the code doesn't care which.
+pub trait Wire: Read + Write + Send {}
+impl<T: Read + Write + Send> Wire for T {}
+
+/// A logged-in mailbox session.
+pub type MailSession = imap::Session<Box<dyn Wire>>;
 
 pub fn tls_connector(accept_invalid: bool) -> Result<TlsConnector> {
     Ok(TlsConnector::builder()
@@ -28,28 +29,81 @@ pub fn tls_connector(accept_invalid: bool) -> Result<TlsConnector> {
         .build()?)
 }
 
-pub fn connect(acc: &Account, password: &str) -> Result<AnySession> {
-    let addr = (acc.imap_host.as_str(), acc.imap_port);
-    let unreachable = || format!("Can't reach {}:{}. Check the server address and that it is running.", acc.imap_host, acc.imap_port);
-    let login_failed = |e: imap::Error| anyhow!("Sign-in was refused for {}: {e}", acc.username);
-    match acc.imap_security.as_str() {
-        "tls" => {
-            let tls = tls_connector(acc.accept_invalid_certs)?;
-            let client = imap::connect(addr, &acc.imap_host, &tls).with_context(unreachable)?;
-            Ok(AnySession::Tls(client.login(&acc.username, password).map_err(|e| login_failed(e.0))?))
-        }
-        "starttls" => {
-            let tls = tls_connector(acc.accept_invalid_certs)?;
-            let client = imap::connect_starttls(addr, &acc.imap_host, &tls).with_context(unreachable)?;
-            Ok(AnySession::Tls(client.login(&acc.username, password).map_err(|e| login_failed(e.0))?))
-        }
-        _ => {
-            let tcp = TcpStream::connect(addr).with_context(unreachable)?;
-            let mut client = imap::Client::new(tcp);
-            client.read_greeting().with_context(unreachable)?;
-            Ok(AnySession::Plain(client.login(&acc.username, password).map_err(|e| login_failed(e.0))?))
+fn open_socket(host: &str, port: u16) -> Result<TcpStream> {
+    let mut last = None;
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+            Ok(tcp) => {
+                tcp.set_read_timeout(Some(READ_TIMEOUT))?;
+                tcp.set_write_timeout(Some(WRITE_TIMEOUT))?;
+                return Ok(tcp);
+            }
+            Err(e) => last = Some(e),
         }
     }
+    Err(match last {
+        Some(e) => e.into(),
+        None => anyhow!("the server name could not be found"),
+    })
+}
+
+/// Reads one line the server sent, a byte at a time so nothing past the line
+/// is swallowed before encryption starts.
+fn read_line(tcp: &mut TcpStream) -> Result<String> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    while line.len() < 8192 {
+        if tcp.read(&mut byte)? == 0 {
+            bail!("the server closed the connection");
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
+        line.push(byte[0]);
+    }
+    Ok(String::from_utf8_lossy(&line).trim().to_string())
+}
+
+/// Asks a plain connection to switch to encryption (STARTTLS).
+fn start_tls(tcp: &mut TcpStream) -> Result<()> {
+    read_line(tcp)?; // the server's greeting
+    tcp.write_all(b"A0 STARTTLS\r\n")?;
+    loop {
+        let line = read_line(tcp)?;
+        if let Some(rest) = line.strip_prefix("A0 ") {
+            if rest.to_uppercase().starts_with("OK") {
+                return Ok(());
+            }
+            bail!("the server refused to start encryption: {rest}");
+        }
+    }
+}
+
+pub fn connect(acc: &Account, password: &str) -> Result<MailSession> {
+    let unreachable = || {
+        format!("Can't reach {}:{}. Check the server address and that it is running.", acc.imap_host, acc.imap_port)
+    };
+    let mut tcp = open_socket(&acc.imap_host, acc.imap_port).with_context(unreachable)?;
+    let (wire, greeted): (Box<dyn Wire>, bool) = match acc.imap_security.as_str() {
+        "tls" | "starttls" => {
+            let starttls = acc.imap_security == "starttls";
+            if starttls {
+                start_tls(&mut tcp).with_context(unreachable)?;
+            }
+            let tls = tls_connector(acc.accept_invalid_certs)?
+                .connect(&acc.imap_host, tcp)
+                .map_err(|e| anyhow!("Couldn't set up an encrypted connection to {}: {e}", acc.imap_host))?;
+            (Box::new(tls), starttls)
+        }
+        _ => (Box::new(tcp), false),
+    };
+    let mut client = imap::Client::new(wire);
+    if !greeted {
+        client.read_greeting().with_context(unreachable)?;
+    }
+    client
+        .login(&acc.username, password)
+        .map_err(|e| anyhow!("Sign-in was refused for {}: {}", acc.username, e.0))
 }
 
 /// Turns a list of UIDs into compact IMAP sets ("1:4,9,12:15"), at most

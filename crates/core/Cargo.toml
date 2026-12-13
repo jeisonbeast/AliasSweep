@@ -1,13 +1,14 @@
 [package]
 name = "aliassweep-core"
-version = "0.6.1"
+version = "0.7.0-beta.1"
 edition = "2021"
 license = "MIT"
 description = "Mail sync, alias grouping, delete and unsubscribe engine for AliasSweep"
 
 [dependencies]
 anyhow = "1"
-imap = "2.4"
+imap = { version = "=3.0.0-alpha.15", default-features = false }
+imap-proto = "0.16"
 native-tls = "0.2"
 mailparse = "0.19"
 psl = "2"

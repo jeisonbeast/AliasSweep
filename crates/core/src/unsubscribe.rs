@@ -174,6 +174,7 @@ pub fn unsubscribe(
     targets: &[Target],
     password_for: &dyn Fn(i64) -> Result<String>,
     step: &dyn Fn(u64, u64),
+    cancel: crate::Cancel,
 ) -> Result<Vec<UnsubscribeResult>> {
     let mut work = Vec::new();
     for t in targets {
@@ -184,6 +185,10 @@ pub fn unsubscribe(
     let total = work.len() as u64;
     let mut out = Vec::new();
     for (i, (domain, alias)) in work.into_iter().enumerate() {
+        // Stopping keeps the requests already sent and returns their results.
+        if cancel() {
+            break;
+        }
         step(i as u64, total);
         let (status, detail, url) = match candidate(conn, account_id, &domain, &alias)? {
             Some(c) => attempt(conn, &c, password_for),

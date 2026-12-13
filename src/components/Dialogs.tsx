@@ -65,9 +65,10 @@ const BLANK: Account = {
 
 const SECURITY: [Security, string][] = [["tls", "TLS"], ["starttls", "STARTTLS"], ["none", "None"]];
 
-export function AccountDialog({ account, onClose, onSaved, onRemoved }: {
+export function AccountDialog({ account, onClose, onSaved, onRemoved, onRescan }: {
   account: Account | null;
   onClose: () => void;
+  onRescan: (account: Account) => void;
   onSaved: (id: number, isNew: boolean) => void;
   onRemoved: () => void;
 }) {
@@ -188,6 +189,12 @@ export function AccountDialog({ account, onClose, onSaved, onRemoved }: {
               ))}
             </ul>
             <p className="hint">Changes apply the next time you check for new mail.</p>
+            <h3 className="sub-title">Start over</h3>
+            <p className="hint">
+              Reads every message in this mailbox again with the current rules. Useful after an update that
+              understands more senders or alias services. Your marks, merges, names and unsubscribe history are kept.
+            </p>
+            <button className="btn btn-left-self" onClick={() => onRescan(account!)} disabled={busy}>Rescan from scratch</button>
           </>
         )}
 
@@ -520,6 +527,16 @@ export function SettingsDialog({ settings, version, onClose, onChange }: {
           <select value={channel} onChange={(e) => onChange("update_channel", e.target.value)}>
             <option value="stable">Finished versions only</option>
             <option value="beta">Beta versions too</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Check for new mail automatically</span>
+          <select value={settings.auto_scan ?? "off"} onChange={(e) => onChange("auto_scan", e.target.value)}>
+            <option value="off">Never, only when I press the button</option>
+            <option value="launch">When the app opens</option>
+            <option value="30">When the app opens, then every 30 minutes</option>
+            <option value="60">When the app opens, then every hour</option>
+            <option value="180">When the app opens, then every 3 hours</option>
           </select>
         </label>
         <p className="hint">

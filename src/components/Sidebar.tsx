@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { Account, Activity, Progress, SlInstance, UpdateInfo } from "../lib/types";
 import { duration, n, SECONDS, secondsSaved } from "../lib/format";
 import { isDesktop } from "../lib/api";
@@ -9,6 +10,9 @@ interface Props {
   selected: number | null;
   busy: string | null;
   progress: Progress | null;
+  startedAt: number;
+  stopping: boolean;
+  onStop: () => void;
   waiting: { id: number; label: string }[];
   onCancelWaiting: (id: number | null) => void;
   scanQueued: boolean;
@@ -26,7 +30,21 @@ interface Props {
   onInstallUpdate: () => void;
 }
 
+/** "0:42" or "12:05": how long the current task has been going. */
+function useElapsed(startedAt: number): string {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!startedAt) return;
+    setNow(Date.now());
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [startedAt]);
+  const s = Math.max(0, Math.floor((now - startedAt) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
 export function Sidebar(p: Props) {
+  const elapsed = useElapsed(p.startedAt);
   const pct = p.progress && p.progress.total > 0 ? Math.round((p.progress.done / p.progress.total) * 100) : null;
   return (
     <nav className="sidebar" aria-label="Mailboxes">
@@ -83,14 +101,21 @@ export function Sidebar(p: Props) {
       <div className="side-foot">
         {p.busy && (
           <div className="status" role="status">
-            <div className="status-text">{p.busy}</div>
-            {p.progress && p.progress.total > 0 && (
-              <div className="status-sub">
-                {p.progress.phase === "update"
+            <div className="status-top">
+              <div className="status-text">{p.stopping ? "Stopping" : p.busy}</div>
+              <button className="btn btn-small" onClick={p.onStop} disabled={p.stopping}
+                title="Stop this task. What it already did stays done, and the next task starts.">
+                Stop
+              </button>
+            </div>
+            <div className="status-sub">
+              {p.progress && p.progress.total > 0
+                ? p.progress.phase === "update"
                   ? `${(p.progress.done / 1048576).toFixed(1)} of ${(p.progress.total / 1048576).toFixed(1)} MB`
-                  : `${p.progress.folder ? `${p.progress.folder}: ` : ""}${n(p.progress.done)} of ${n(p.progress.total)}`}
-              </div>
-            )}
+                  : `${p.progress.folder ? `${p.progress.folder}: ` : ""}${n(p.progress.done)} of ${n(p.progress.total)}`
+                : "Working"}
+              <span className="status-time">{elapsed}</span>
+            </div>
             <div className={`meter ${pct === null ? "is-indeterminate" : ""}`}>
               <span style={pct === null ? undefined : { width: `${pct}%` }} />
             </div>

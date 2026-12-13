@@ -39,11 +39,12 @@ impl Kind {
 }
 
 /// One linked account: where it lives and how to sign requests to it.
-struct Remote {
+struct Remote<'a> {
     kind: Kind,
     base: String,
     key: String,
     agent: ureq::Agent,
+    cancel: crate::Cancel<'a>,
 }
 
 enum Call {
@@ -52,9 +53,15 @@ enum Call {
     Delete,
 }
 
-impl Remote {
-    fn new(kind: Kind, base: &str, key: &str) -> Result<Self> {
-        Ok(Self { kind, base: base.trim().trim_end_matches('/').to_string(), key: key.to_string(), agent: http_agent()? })
+impl<'a> Remote<'a> {
+    fn new(kind: Kind, base: &str, key: &str, cancel: crate::Cancel<'a>) -> Result<Self> {
+        Ok(Self {
+            kind,
+            base: base.trim().trim_end_matches('/').to_string(),
+            key: key.to_string(),
+            agent: http_agent()?,
+            cancel,
+        })
     }
 
     fn sign<B>(&self, req: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
@@ -102,7 +109,10 @@ impl Remote {
             match result {
                 Err(ureq::Error::StatusCode(429)) if waits < max_waits => {
                     waits += 1;
-                    std::thread::sleep(Duration::from_secs(10 + 5 * waits as u64));
+                    // Waiting out the limit; give up the wait if the user stops the task.
+                    if crate::pause(self.cancel, Duration::from_secs(10 + 5 * waits as u64)).is_err() {
+                        return Err(ureq::Error::StatusCode(429));
+                    }
                 }
                 other => return other,
             }
@@ -162,7 +172,7 @@ pub fn delete_instance(conn: &Connection, id: i64) -> Result<()> {
 
 /// Checks an API key against a server before it is saved.
 pub fn check_key(kind: &str, base_url: &str, api_key: &str) -> Result<()> {
-    let remote = Remote::new(Kind::parse(kind), base_url, api_key)?;
+    let remote = Remote::new(Kind::parse(kind), base_url, api_key, &crate::never)?;
     let path = match remote.kind {
         Kind::SimpleLogin => "/api/user_info",
         Kind::Addy => "/api/v1/api-token-details",
@@ -171,10 +181,10 @@ pub fn check_key(kind: &str, base_url: &str, api_key: &str) -> Result<()> {
     Ok(())
 }
 
-fn remote_for(conn: &Connection, instance_id: i64, api_key: &str) -> Result<Remote> {
+fn remote_for<'a>(conn: &Connection, instance_id: i64, api_key: &str, cancel: crate::Cancel<'a>) -> Result<Remote<'a>> {
     let (kind, base_url): (String, String) =
         conn.query_row("SELECT kind, base_url FROM sl_instances WHERE id=?", [instance_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Remote::new(Kind::parse(&kind), &base_url, api_key)
+    Remote::new(Kind::parse(&kind), &base_url, api_key, cancel)
 }
 
 // ---------- reading the alias list ----------
@@ -228,8 +238,14 @@ struct Found {
 /// Downloads the full alias list, page by page, saving as it goes so an
 /// interrupted run keeps what it already read. `step` gets (read so far, total).
 /// Returns how many aliases were found.
-pub fn sync_aliases(conn: &mut Connection, instance_id: i64, api_key: &str, step: &dyn Fn(u64, u64)) -> Result<u64> {
-    let remote = remote_for(conn, instance_id, api_key)?;
+pub fn sync_aliases(
+    conn: &mut Connection,
+    instance_id: i64,
+    api_key: &str,
+    step: &dyn Fn(u64, u64),
+    cancel: crate::Cancel,
+) -> Result<u64> {
+    let remote = remote_for(conn, instance_id, api_key, cancel)?;
     // Rows from this run carry the new stamp; anything older is gone from the service.
     let stamp = crate::now();
     let mut found = 0u64;
@@ -256,8 +272,9 @@ pub fn sync_aliases(conn: &mut Connection, instance_id: i64, api_key: &str, step
             step(0, total);
             for page in 0.. {
                 if page > 0 {
-                    std::thread::sleep(SL_PAGE_PAUSE);
+                    crate::pause(cancel, SL_PAGE_PAUSE)?;
                 }
+                crate::stop_if(cancel)?;
                 let res: SlAliasPage = remote.get(&format!("/api/v2/aliases?page_id={page}"))?;
                 if res.aliases.is_empty() {
                     break;
@@ -277,8 +294,9 @@ pub fn sync_aliases(conn: &mut Connection, instance_id: i64, api_key: &str, step
             step(0, 0);
             for page in 1.. {
                 if page > 1 {
-                    std::thread::sleep(ADDY_PAUSE);
+                    crate::pause(cancel, ADDY_PAUSE)?;
                 }
+                crate::stop_if(cancel)?;
                 let res: AddyAliasPage =
                     remote.get(&format!("/api/v1/aliases?page%5Bnumber%5D={page}&page%5Bsize%5D=100"))?;
                 if res.data.is_empty() {
@@ -341,7 +359,7 @@ pub fn set_alias_enabled(
     key_for: &dyn Fn(i64) -> Result<String>,
 ) -> Result<bool> {
     let owned = owner_of(conn, email)?;
-    let remote = remote_for(conn, owned.instance_id, &key_for(owned.instance_id)?)?;
+    let remote = remote_for(conn, owned.instance_id, &key_for(owned.instance_id)?, &crate::never)?;
     let state = match remote.kind {
         Kind::SimpleLogin => {
             // The API only offers "toggle", so read the current state first.
@@ -411,6 +429,7 @@ pub fn set_aliases_enabled(
     enabled: bool,
     key_for: &dyn Fn(i64) -> Result<String>,
     step: &dyn Fn(u64, u64),
+    cancel: crate::Cancel,
 ) -> Result<SwitchResult> {
     // alias -> (currently enabled, which kind of service)
     let mut found: std::collections::BTreeMap<String, (bool, String)> = Default::default();
@@ -435,8 +454,10 @@ pub fn set_aliases_enabled(
     let total = todo.len() as u64;
     step(0, total);
     for (i, (alias, kind)) in todo.iter().enumerate() {
-        if i > 0 {
-            std::thread::sleep(if kind.as_str() == "addy" { ADDY_PAUSE } else { Duration::from_millis(350) });
+        let gap = if kind.as_str() == "addy" { ADDY_PAUSE } else { Duration::from_millis(350) };
+        if cancel() || (i > 0 && crate::pause(cancel, gap).is_err()) {
+            result.stopped = Some("You stopped it.".into());
+            break;
         }
         match set_alias_enabled(conn, alias, enabled, key_for) {
             Ok(_) => result.changed += 1,
@@ -496,7 +517,7 @@ pub fn set_sender_blocked(
 ) -> Result<u64> {
     let alias = alias.to_lowercase();
     let owned = owner_of(conn, &alias)?;
-    let remote = remote_for(conn, owned.instance_id, &key_for(owned.instance_id)?)?;
+    let remote = remote_for(conn, owned.instance_id, &key_for(owned.instance_id)?, &crate::never)?;
 
     // The addresses this service has used to write to this alias.
     let mut st = conn.prepare("SELECT DISTINCT from_addr, sender_domain FROM messages WHERE service=? AND alias=?")?;
