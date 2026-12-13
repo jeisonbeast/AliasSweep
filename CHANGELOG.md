@@ -3,6 +3,30 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.7.0
+
+Everything from the seven beta versions, now for everyone.
+
+- Stop the task in progress. If it is slow to stop, the next task starts anyway
+  after a few seconds, and a stuck mail server can no longer hang the app.
+- Progress you can see: counts while mail moves to Trash, the folder a scan is
+  on, and how long each task has been running. The sidebar status stays pinned
+  in place.
+- Moving mail to Trash is faster, with several connections working at once.
+  Settings lets you choose 1, 3 (the default), 6 or 10.
+- Faster first scan, a "Rescan from scratch" for each mailbox, and optional
+  automatic scans when the app opens and on a timer.
+- Alias descriptions for SimpleLogin and addy.io: add or edit one, or describe
+  many aliases at once after the service that writes to them.
+- Click an alias's address to copy it.
+- Aliases can be marked done, like services. Marking the open service or alias
+  opens the next one in the list.
+- Settings can hide the clean-up numbers, clear scanned mail and rescan, and
+  copy an activity log for bug reports.
+- The app shows what's new before you install an update, and every release
+  carries notes.
+- Moved to a newer mail library; the old one was about to stop being supported.
+
 ## 0.7.0-beta.7
 
 - Click an alias's address on its page to copy it. Alias rows on a service's
