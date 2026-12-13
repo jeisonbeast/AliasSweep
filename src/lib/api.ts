@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { mock } from "./mock";
 import type {
   Account, Folder, MessageRow, Progress, ServiceDetail, ServiceSummary,
-  SlInstance, Stats, Target, UnsubscribeResult,
+  SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
 } from "./types";
 
 /** True inside the desktop app; false when the UI runs in a plain browser with sample data. */
@@ -37,6 +37,9 @@ export const api = {
   slDelete: (instanceId: number) => call<void>("sl_delete", { instanceId }),
   slSync: (instanceId: number) => call<number>("sl_sync", { instanceId }),
   slSetAlias: (email: string, enabled: boolean) => call<boolean>("sl_set_alias", { email, enabled }),
+  appVersion: () => call<string>("app_version"),
+  checkUpdate: () => call<UpdateInfo | null>("check_update"),
+  installUpdate: () => call<void>("install_update"),
 };
 
 export function onProgress(handler: (p: Progress) => void): () => void {
@@ -44,5 +47,7 @@ export function onProgress(handler: (p: Progress) => void): () => void {
   const unlisten = listen<Progress>("progress", (e) => handler(e.payload));
   return () => { unlisten.then((f) => f()); };
 }
+
+export const RELEASES_URL = "https://github.com/jeisonbeast/AliasSweep/releases/latest";
 
 export const errorText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : String(e));

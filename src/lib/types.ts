@@ -78,7 +78,7 @@ export interface Target {
 
 export interface Progress {
   accountId: number;
-  phase: "folders" | "sync" | "delete" | "unsubscribe" | "aliases";
+  phase: "folders" | "sync" | "delete" | "unsubscribe" | "aliases" | "update";
   folder: string;
   done: number;
   total: number;
@@ -98,4 +98,9 @@ export interface SlInstance {
   baseUrl: string;
   lastSync?: number | null;
   aliases: number;
+}
+
+export interface UpdateInfo {
+  version: string;
+  notes: string;
 }

@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
 
 jobs:
@@ -27,8 +26,49 @@ jobs:
           npm ci
           npm run build
 
-  app:
+  # Decides whether this push is a new version. It is when the version in
+  # src-tauri/tauri.conf.json has no published release yet. A release also
+  # needs the update-signing key (repo secret TAURI_SIGNING_PRIVATE_KEY);
+  # without it the apps are still built, just not released.
+  plan:
     needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.plan.outputs.release_id }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          tag="v$version"
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "No signing key set: building without a release."
+            exit 0
+          fi
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name==\"$tag\") | \"\(.id) \(.draft)\"" | head -1)
+          if [ -n "$existing" ] && [ "${existing#* }" = "false" ]; then
+            echo "$tag is already released: building without a release."
+            exit 0
+          fi
+          if [ -z "$existing" ]; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" \
+              --title "AliasSweep $version" --generate-notes
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq ".[] | select(.tag_name==\"$tag\") | \"\(.id) \(.draft)\"" | head -1)
+          fi
+          echo "release_id=${existing%% *}" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  app:
+    needs: plan
     permissions:
       contents: write
     strategy:
@@ -50,7 +90,7 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
@@ -60,15 +100,28 @@ jobs:
           node-version: lts/*
           cache: npm
       - run: npm ci
-      # On a v* tag this drafts a GitHub release with installers attached.
-      # On other pushes it only proves the app builds on every platform.
+      # Every run attaches the installers under Artifacts. A new version also
+      # gets signed update files and is uploaded to its GitHub release.
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          args: ${{ matrix.args }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('AliasSweep {0}', github.ref_name) || '' }}
-          releaseDraft: true
-          # Installers are also attached to every run, under Artifacts.
+          args: ${{ matrix.args }} ${{ needs.plan.outputs.release_id != '' && '--config src-tauri/tauri.updater.conf.json' || '' }}
+          releaseId: ${{ needs.plan.outputs.release_id }}
+          tagName: ${{ needs.plan.outputs.tag }}
           uploadWorkflowArtifacts: true
+
+  # Makes the release public once every platform has uploaded, which is the
+  # moment installed copies start seeing the update.
+  publish:
+    needs: [plan, app]
+    if: needs.plan.outputs.release_id != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${{ needs.plan.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest

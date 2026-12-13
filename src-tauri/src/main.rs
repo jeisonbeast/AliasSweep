@@ -5,6 +5,7 @@ use aliassweep_core::model::*;
 use aliassweep_core::{actions, db, simplelogin, sync, unsubscribe as unsub};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
 
 struct AppState {
     db_path: PathBuf,
@@ -264,8 +265,68 @@ async fn sl_set_alias(state: State<'_, AppState>, email: String, enabled: bool) 
     run(move || simplelogin::set_alias_enabled(&db::open(&path)?, &email, enabled, &sl_key)).await
 }
 
+// ---------- updates from GitHub releases ----------
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInfo {
+    version: String,
+    notes: String,
+}
+
+#[tauri::command]
+async fn app_version(app: AppHandle) -> CmdResult<String> {
+    Ok(app.package_info().version.to_string())
+}
+
+/// Asks the project's GitHub releases whether a newer version exists.
+#[tauri::command]
+async fn check_update(app: AppHandle) -> CmdResult<Option<UpdateInfo>> {
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| format!("Couldn't check GitHub for a new version: {e}"))?;
+    Ok(update.map(|u| UpdateInfo { version: u.version.clone(), notes: u.body.clone().unwrap_or_default() }))
+}
+
+/// Downloads the new version, checks its signature, installs it and restarts.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> CmdResult<()> {
+    let update = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| format!("Couldn't check GitHub for a new version: {e}"))?
+        .ok_or_else(|| "You already have the latest version.".to_string())?;
+    let handle = app.clone();
+    let mut done: u64 = 0;
+    let mut reported: u64 = 0;
+    update
+        .download_and_install(
+            move |chunk, total| {
+                done += chunk as u64;
+                // Report roughly every 200 KB so the progress bar moves without flooding the window.
+                if done - reported >= 200_000 || Some(done) == total {
+                    reported = done;
+                    let _ = handle.emit(
+                        "progress",
+                        Progress { account_id: 0, phase: "update".into(), folder: String::new(), done, total: total.unwrap_or(0) },
+                    );
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("The update couldn't be installed: {e}"))?;
+    app.restart()
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -292,7 +353,10 @@ fn main() {
             sl_save,
             sl_delete,
             sl_sync,
-            sl_set_alias
+            sl_set_alias,
+            app_version,
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("AliasSweep failed to start");

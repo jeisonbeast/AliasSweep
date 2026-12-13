@@ -91,6 +91,10 @@ div.side-item { padding: 0; }
 .side-add { color: var(--muted); }
 .side-foot { margin-top: auto; padding: 14px 4px 0; }
 .side-note { color: var(--faint); font-size: 11.5px; padding: 8px 4px 0; }
+.side-version { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 11.5px; padding: 4px 4px 0; font-variant-numeric: tabular-nums; }
+.side-version .link { font-size: 11.5px; }
+.side-version .link:disabled { opacity: 0.5; }
+.update { display: grid; gap: 7px; justify-items: start; margin: 10px 0 2px; padding: 10px; border-radius: 9px; background: var(--accent-soft); color: var(--ink); }
 .status { padding: 2px 4px 4px; }
 .status-text { font-weight: 600; }
 .status-sub { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

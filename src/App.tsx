@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorText, onProgress } from "./lib/api";
-import type { Account, Progress, ServiceDetail as Detail, ServiceSummary, SlInstance, Stats, Target, UnsubscribeResult } from "./lib/types";
+import { api, errorText, onProgress, RELEASES_URL } from "./lib/api";
+import type { Account, Progress, ServiceDetail as Detail, ServiceSummary, SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo } from "./lib/types";
 import { plural } from "./lib/format";
 import { Sidebar } from "./components/Sidebar";
 import { ServiceList } from "./components/ServiceList";
@@ -29,6 +29,8 @@ export default function App() {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [toast, setToast] = useState<{ text: string; bad?: boolean } | null>(null);
   const [version, setVersion] = useState(0);
+  const [appVersion, setAppVersion] = useState("");
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const notify = useCallback((text: string, bad = false) => {
@@ -53,6 +55,12 @@ export default function App() {
 
   useEffect(() => { loadSetup().catch((e) => notify(errorText(e), true)); }, []);
   useEffect(() => onProgress(setProgress), []);
+
+  // Look for a newer release once at launch. A failed check stays quiet.
+  useEffect(() => {
+    api.appVersion().then(setAppVersion).catch(() => {});
+    api.checkUpdate().then(setUpdate).catch(() => {});
+  }, []);
 
   // Reload the list when the mailbox or search changes (search is debounced).
   useEffect(() => {
@@ -134,6 +142,31 @@ export default function App() {
     }
   };
 
+  const checkForUpdate = async () => {
+    try {
+      const found = await api.checkUpdate();
+      setUpdate(found);
+      if (!found) notify(`You have the latest version (${appVersion}).`);
+    } catch (e) {
+      notify(errorText(e), true);
+    }
+  };
+
+  const installUpdate = async () => {
+    if (busy || !update) return;
+    setBusy(`Downloading version ${update.version}`);
+    setProgress(null);
+    try {
+      await api.installUpdate(); // the app restarts itself when this succeeds
+    } catch (e) {
+      notify(`${errorText(e)} Opening the download page instead.`, true);
+      api.openUrl(RELEASES_URL).catch(() => {});
+    } finally {
+      setBusy(null);
+      setProgress(null);
+    }
+  };
+
   const checkedTargets = () => [...checked].map((domain) => ({ domain }));
   const checkedServices = services.filter((s) => checked.has(s.domain));
 
@@ -147,7 +180,8 @@ export default function App() {
         onSelect={(id) => { setAccountId(id); setSelected(null); setChecked(new Set()); }}
         onEditAccount={(account) => setDialog({ kind: "account", account })}
         onSimpleLogin={() => setDialog({ kind: "simplelogin" })}
-        onSync={() => sync(accountId ? accounts.filter((a) => a.id === accountId) : accounts)} />
+        onSync={() => sync(accountId ? accounts.filter((a) => a.id === accountId) : accounts)}
+        version={appVersion} update={update} onCheckUpdate={checkForUpdate} onInstallUpdate={installUpdate} />
 
       {first ? (
         <main className="welcome">

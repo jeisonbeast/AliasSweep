@@ -1,88 +1,120 @@
 # AliasSweep
 
-Sort a mailbox by **who sent the mail** and **which alias they sent it to**, then
-unsubscribe and clear it out in bulk. A local desktop app for macOS, Windows and
-Linux. Built for people with hundreds or thousands of email aliases.
+I use a different email alias for almost everything I sign up for. A few years
+of that and I had more than 3,000 aliases forwarding into one inbox, sometimes
+three or four of them for the same company, and no sane way to clean any of it
+up. Mail apps sort by sender or by date. None of them could answer the question
+I actually had: *who is writing to which alias, and how do I make it stop?*
+
+So I built this. AliasSweep reads your mailbox, groups everything by the service
+that sent it, and under each service shows every alias that service has on file
+for you. From there you can unsubscribe and throw the mail away, one alias at a
+time or a few hundred services in one go.
+
+It runs on your own computer. macOS, Windows and Linux.
 
 ![AliasSweep](docs/screenshot-light.png)
 
 ## What it does
 
-- **Groups mail by service.** Everything from `mailer.netflix.com`, `info.netflix.com`
-  and so on appears as one service, Netflix.
+- **Groups mail by service.** Mail from `mailer.netflix.com` and
+  `info.netflix.com` is all just Netflix.
 - **Shows every alias a service knows you by.** Three Netflix accounts on three
-  aliases show up as three rows, each with its own count, unsubscribe and Trash.
-  A filter lists only the services that write to several aliases.
-- **Unsubscribes for you**, per alias, per service, or for many services at once:
-  1. one-click unsubscribe (RFC 8058) where the sender supports it, no browser needed;
-  2. otherwise an unsubscribe email sent from your own mailbox;
-  3. otherwise it hands you the sender's unsubscribe page to open.
-- **Moves mail to Trash** on the server, so a mistake can be undone from your mail app.
-- **Understands SimpleLogin**, hosted and self-hosted. It reads the real sender and
-  the alias from SimpleLogin's headers. Link an API key (optional) and it also shows
-  which aliases are on or off and can turn an alias off at the source.
-- **Works with any IMAP mailbox**: Proton Mail Bridge, Gmail, iCloud, Fastmail, your own server.
+  aliases are three rows, each with its own count and its own buttons. One
+  filter lists only the services that write to more than one alias.
+- **Unsubscribes for you.** It uses whatever the sender offers, best option first:
+  one-click unsubscribe, then an unsubscribe email sent from your mailbox, and
+  if all they give is a web page it hands you the link.
+- **Moves mail to Trash**, not into the void. If you delete something by
+  mistake it is still in your Trash folder.
+- **Knows SimpleLogin**, both simplelogin.io and a server you host yourself. It
+  reads the real sender and the alias from the headers SimpleLogin adds. If you
+  give it an API key it also shows which aliases are switched off and can switch
+  one off for you.
+- **Works with any IMAP mailbox.** Proton Mail (through Bridge), Gmail, iCloud,
+  Fastmail, your own server.
+- **Updates itself.** When a new version is published here, the app offers to
+  install it.
 
 ## Privacy
 
-- No account, no cloud, no telemetry. The app talks to your mail server, to
-  senders' unsubscribe addresses when you ask it to, and to SimpleLogin if you link it.
-- Only message **headers** are downloaded. Bodies and attachments are never read.
-- Passwords and API keys are stored in the operating system keychain (Keychain,
-  Windows Credential Manager, Secret Service), never in the database.
-- The index is a SQLite file in the app's data folder on your computer.
-- With SimpleLogin, only the unsubscribe header SimpleLogin delivered is used, which
-  it rewrites so your real mailbox address is not revealed to the sender.
+I wrote this for my own mail, so it is built the way I would want it:
+
+- There is no account, no server of mine, and no tracking.
+- It only downloads message headers. It never reads the body of an email.
+- Passwords and API keys go in your system keychain, not in a file.
+- The index is a SQLite file in the app's data folder on your machine.
+- With SimpleLogin it only uses the unsubscribe link SimpleLogin delivered,
+  which is rewritten so the sender never learns your real address.
+
+What the app does talk to: your mail server, a sender's unsubscribe address when
+you tell it to unsubscribe, SimpleLogin if you link it, and GitHub once at
+launch to see if there is a newer version.
 
 ## Install
 
-Download an installer from the Releases page once a version is tagged, or build it yourself:
+Grab the installer for your system from the
+[latest release](https://github.com/jeisonbeast/AliasSweep/releases/latest).
 
-```sh
-# needs Node 24 or newer and Rust (https://rustup.rs)
-# Linux also needs: libwebkit2gtk-4.1-dev librsvg2-dev libssl-dev libdbus-1-dev
-npm install
-npm run tauri dev      # run it
-npm run tauri build    # make an installer for this computer
-```
+The builds are not code-signed yet. On a Mac, right-click the app and choose
+Open the first time. On Windows, choose "More info" and then "Run anyway".
 
-Builds are not code-signed yet, so macOS and Windows will warn on first launch.
+On Linux the AppImage can update itself. The `.deb` and `.rpm` packages can't,
+so the app sends you to the download page instead.
 
 ### Setting up a mailbox
 
 | Service | What to enter |
 | --- | --- |
-| Proton Mail | Run Proton Mail Bridge, pick "Proton Mail Bridge" in the app, and use the username and **Bridge password** that Bridge shows. |
-| Gmail | Turn on IMAP and create an **app password** (needs 2-Step Verification). |
+| Proton Mail | Run Proton Mail Bridge, pick "Proton Mail Bridge" in the app, and use the username and **Bridge password** that Bridge shows you. |
+| Gmail | Turn on IMAP and create an **app password** (this needs 2-Step Verification). |
 | iCloud, Fastmail | Use an app-specific password. |
-| Anything else | IMAP and SMTP server names from your provider. |
+| Anything else | The IMAP and SMTP server names from your provider. |
 
-## Project layout
+SimpleLogin only lets an app read about 1,000 aliases a minute, so the first
+alias refresh on a big account takes a few minutes.
+
+## Building it yourself
+
+```sh
+# needs Node 24 or newer and Rust (https://rustup.rs)
+# Linux also needs: libwebkit2gtk-4.1-dev librsvg2-dev libssl-dev
+npm install
+npm run tauri dev      # run it
+npm run tauri build    # make an installer for this computer
+```
+
+`npm run dev` on its own opens the interface in a browser with made-up data,
+which is handy when you only want to work on the design.
 
 ```
-crates/core   Rust library: IMAP sync, header parsing, grouping, Trash, unsubscribe, SimpleLogin
-src-tauri     Desktop shell (Tauri 2): commands, keychain, window
-src           Interface (React + TypeScript, no UI framework)
-scripts       fake_imap.py, a tiny IMAP server for the end-to-end test
+crates/core   the engine: IMAP sync, header parsing, grouping, Trash, unsubscribe, SimpleLogin
+src-tauri     the desktop shell (Tauri 2): commands, keychain, updater
+src           the interface (React and TypeScript)
+scripts       fake_imap.py, a tiny IMAP server used by the tests
 ```
 
-`npm run dev` alone opens the interface in a browser with sample data, which is
-handy when working on the design.
-
-### Tests
+Tests:
 
 ```sh
 python3 scripts/fake_imap.py 11143 &
 ALIASSWEEP_TEST_IMAP=11143 cargo test -p aliassweep-core
 ```
 
-## Good to know
+### Releasing a version
 
-- "Several copies" views such as Gmail's All Mail and Proton's Labels are skipped by
-  default so mail isn't counted twice. Choose folders per mailbox in its settings.
-- Gmail sign-in uses an app password; Google sign-in (OAuth) is not built yet.
-- A service is identified by the sender's domain, so two brands that send from the
-  same domain appear together.
+Change the version number in `src-tauri/tauri.conf.json` (and `package.json` and
+the two `Cargo.toml` files to match) and push to `main`. The workflow builds
+every platform, signs the update files, publishes the release, and installed
+copies pick it up. This needs the repo secret `TAURI_SIGNING_PRIVATE_KEY`.
+
+## Things to know
+
+- Gmail's All Mail and Proton's Labels are skipped by default so the same email
+  isn't counted twice. You can pick folders in each mailbox's settings.
+- Gmail sign-in is by app password for now.
+- A service is recognised by its sender domain. Two brands that share a domain
+  show up as one.
 
 ## License
 

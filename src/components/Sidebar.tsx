@@ -1,4 +1,4 @@
-import type { Account, Progress, SlInstance } from "../lib/types";
+import type { Account, Progress, SlInstance, UpdateInfo } from "../lib/types";
 import { n } from "../lib/format";
 import { isDesktop } from "../lib/api";
 import { GearIcon, InboxIcon, MaskIcon, PlusIcon, StackIcon, SyncIcon } from "./Icons";
@@ -13,6 +13,10 @@ interface Props {
   onEditAccount: (a: Account | null) => void;
   onSimpleLogin: () => void;
   onSync: () => void;
+  version: string;
+  update: UpdateInfo | null;
+  onCheckUpdate: () => void;
+  onInstallUpdate: () => void;
 }
 
 export function Sidebar(p: Props) {
@@ -59,7 +63,9 @@ export function Sidebar(p: Props) {
             <div className="status-text">{p.busy}</div>
             {p.progress && p.progress.total > 0 && (
               <div className="status-sub">
-                {p.progress.folder ? `${p.progress.folder}: ` : ""}{n(p.progress.done)} of {n(p.progress.total)}
+                {p.progress.phase === "update"
+                  ? `${(p.progress.done / 1048576).toFixed(1)} of ${(p.progress.total / 1048576).toFixed(1)} MB`
+                  : `${p.progress.folder ? `${p.progress.folder}: ` : ""}${n(p.progress.done)} of ${n(p.progress.total)}`}
               </div>
             )}
             <div className={`meter ${pct === null ? "is-indeterminate" : ""}`}>
@@ -71,7 +77,19 @@ export function Sidebar(p: Props) {
             <SyncIcon /> Check for new mail
           </button>
         )}
-        <p className="side-note">{isDesktop ? "Everything stays on this computer." : "Sample data. The desktop app shows your own mail."}</p>
+        {p.update && !p.busy && (
+          <div className="update">
+            <strong>Version {p.update.version} is available</strong>
+            <button className="btn btn-primary btn-small" onClick={p.onInstallUpdate}>Update and restart</button>
+          </div>
+        )}
+        <p className="side-note">{isDesktop ? "Your mail stays on this computer." : "Sample data. The desktop app shows your own mail."}</p>
+        {p.version && (
+          <p className="side-version">
+            Version {p.version}
+            {!p.update && <button className="link" onClick={p.onCheckUpdate} disabled={!!p.busy}>Check for updates</button>}
+          </p>
+        )}
       </div>
     </nav>
   );

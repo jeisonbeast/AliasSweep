@@ -207,6 +207,9 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   },
   sl_delete: async ({ instanceId }) => { instances = instances.filter((i) => i.id !== instanceId); },
   sl_sync: async () => { await wait(800); return 3152; },
+  app_version: async () => "0.2.0",
+  check_update: async () => null,
+  install_update: async () => { await wait(1500); },
   sl_set_alias: async ({ email, enabled }) => {
     await wait(400);
     data.forEach((s) => s.aliases.forEach((a) => { if (a.alias === email) a.slEnabled = enabled; }));
