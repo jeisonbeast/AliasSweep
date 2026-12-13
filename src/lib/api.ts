@@ -43,6 +43,11 @@ export const api = {
   splitDomain: (domain: string, on: boolean) => call<void>("split_domain", { domain, on }),
   slSetAliases: (accountId: number | null, targets: Target[], enabled: boolean, taskId: number) =>
     call<SwitchResult>("sl_set_aliases", { accountId, targets, enabled, taskId }),
+  slSetNote: (email: string, note: string) => call<void>("sl_set_note", { email, note }),
+  slDescribeAliases: (
+    accountId: number | null, targets: Target[], style: "name" | "website" | "custom", custom: string,
+    onlyEmpty: boolean, taskId: number,
+  ) => call<SwitchResult>("sl_describe_aliases", { accountId, targets, style, custom, onlyEmpty, taskId }),
   slBlockSender: (service: string, alias: string, blocked: boolean) =>
     call<number>("sl_block_sender", { service, alias, blocked }),
   deleteMail: (accountId: number | null, targets: Target[], messageIds: number[], taskId: number) =>

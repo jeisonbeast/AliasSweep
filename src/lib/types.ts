@@ -121,7 +121,7 @@ export interface Target {
 
 export interface Progress {
   accountId: number;
-  phase: "folders" | "folder" | "sync" | "delete" | "unsubscribe" | "aliases" | "update" | "switch";
+  phase: "folders" | "folder" | "sync" | "delete" | "unsubscribe" | "aliases" | "update" | "switch" | "describe";
   folder: string;
   done: number;
   total: number;

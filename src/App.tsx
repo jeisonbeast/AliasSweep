@@ -9,7 +9,7 @@ import { Sidebar } from "./components/Sidebar";
 import { ListPane, type View } from "./components/ListPane";
 import { AliasDetailView, ServiceDetailView, type Actions } from "./components/Detail";
 import {
-  AccountDialog, ConfirmAliasOff, ConfirmQuit, SettingsDialog, WhatsNewDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
+  AccountDialog, ConfirmAliasOff, ConfirmQuit, DescribeDialog, DescribeManyDialog, SettingsDialog, WhatsNewDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
 } from "./components/Dialogs";
 
 /** A task waiting its turn or running. Tasks run one at a time, in order. */
@@ -34,6 +34,8 @@ type Dialog =
   | { kind: "unsubscribe"; targets: Target[]; label: string; aliases: number }
   | { kind: "aliasOff"; targets: Target[]; label: string; aliases: number }
   | { kind: "results"; results: UnsubscribeResult[] }
+  | { kind: "describe"; alias: string; current: string; suggestions: { label: string; value: string }[] }
+  | { kind: "describeMany"; targets: Target[]; label: string; aliases: number }
   | { kind: "quit" }
   | { kind: "settings" }
   | { kind: "whatsnew" }
@@ -354,6 +356,16 @@ export default function App() {
     });
   };
 
+  const describeMany = (targets: Target[], label: string, style: "name" | "website" | "custom", custom: string, onlyEmpty: boolean) => {
+    setChecked(new Set());
+    return work(`Describing aliases for ${label}`, async (_say, taskId) => {
+      const r = await api.slDescribeAliases(accountId, targets, style, custom, onlyEmpty, taskId);
+      const kept = r.already ? ` ${plural(r.already, "alias", "aliases")} left as ${r.already === 1 ? "it was" : "they were"}.` : "";
+      if (r.stopped) notify(`Described ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still to do. ${r.stopped}`, true);
+      else notify(`Described ${plural(r.changed, "alias", "aliases")}.${kept}`);
+    });
+  };
+
   const blockSender = (pair: Pair, block: boolean) =>
     work(block ? `Blocking ${pair.name}` : `Unblocking ${pair.name}`, async () => {
       await api.slBlockSender(pair.domain, pair.alias, block);
@@ -471,6 +483,14 @@ export default function App() {
     onToggleAlias: toggleAlias,
     onAliasesOff: (targets, label, count) => setDialog({ kind: "aliasOff", targets, label, aliases: count }),
     onBlockSender: blockSender,
+    onDescribe: (alias, current, from) => setDialog({
+      kind: "describe", alias, current: current ?? "",
+      suggestions: from ? [
+        { label: "Service name", value: from.name },
+        { label: "Website", value: from.domain.slice(from.domain.lastIndexOf("@") + 1) },
+      ] : [],
+    }),
+    onDescribeMany: (targets, label, count) => setDialog({ kind: "describeMany", targets, label, aliases: count }),
   };
 
   return (
@@ -529,6 +549,15 @@ export default function App() {
               aliases: isServices
                 ? checkedServices.reduce((t, s) => t + s.aliasesOn, 0)
                 : checkedAliases.filter((a) => a.slEnabled === true).length,
+            })}
+            describable={isServices
+              ? checkedServices.reduce((t, s) => t + s.aliasesOn, 0)
+              : checkedAliases.filter((a) => a.slEnabled !== null).length}
+            onDescribeChecked={() => setDialog({
+              kind: "describeMany", targets: checkedTargets(), label: checkedLabel,
+              aliases: isServices
+                ? checkedServices.reduce((t, s) => t + s.aliasesOn, 0)
+                : checkedAliases.filter((a) => a.slEnabled !== null).length,
             })}
             onMarkChecked={(mark) => markServices([...checked], mark)}
             onMergeChecked={() => setDialog({
@@ -606,6 +635,23 @@ export default function App() {
           onConfirm={(alsoDelete) => { const { targets, label } = dialog; setDialog(null); aliasesOff(targets, alsoDelete, label); }} />
       )}
       {dialog?.kind === "results" && <ResultsDialog results={dialog.results} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "describe" && (
+        <DescribeDialog alias={dialog.alias} current={dialog.current} suggestions={dialog.suggestions}
+          onClose={() => setDialog(null)}
+          onSave={(note) => {
+            const alias = dialog.alias;
+            setDialog(null);
+            organise(() => api.slSetNote(alias, note), note.trim() ? `Description saved on ${alias}.` : `Description removed from ${alias}.`);
+          }} />
+      )}
+      {dialog?.kind === "describeMany" && (
+        <DescribeManyDialog label={dialog.label} aliases={dialog.aliases} onClose={() => setDialog(null)}
+          onRun={(style, custom, onlyEmpty) => {
+            const { targets, label } = dialog;
+            setDialog(null);
+            describeMany(targets, label, style, custom, onlyEmpty);
+          }} />
+      )}
       {dialog?.kind === "quit" && (
         <ConfirmQuit tasks={jobs.waiting.length + (busy ? 1 : 0)} onClose={() => setDialog(null)} onQuit={() => api.quit()} />
       )}

@@ -278,7 +278,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   cancel_task: async ({ taskId }) => { stopped.add(taskId); },
   set_pending: async () => undefined,
   quit: async () => undefined,
-  app_version: async () => "0.7.0-beta.3",
+  app_version: async () => "0.7.0-beta.4",
   // Set ?update in the address bar to preview the update card with notes.
   check_update: async () => (location.search.includes("update")
     ? { version: "0.8.0", notes: "- Stop button for the task in progress.\n- A scan shows which folder it is on, so there is\n  always something to see.\n- Tidier sidebar footer." }
@@ -296,6 +296,23 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
     pairs.forEach((p) => { if (touched.has(p.alias)) p.slEnabled = enabled; });
     if (!enabled) totals.aliasesOff += touched.size;
     return { changed: touched.size, already: 0, remaining: 0, stopped: null };
+  },
+  sl_set_note: async ({ email, note }) => {
+    await wait(300);
+    pairs.forEach((p) => { if (p.alias === email) p.slNote = note.trim() || null; });
+  },
+  sl_describe_aliases: async ({ targets, style, custom, onlyEmpty }) => {
+    await wait(900);
+    const done = new Set<string>();
+    for (const t of targets as Target[]) {
+      for (const p of [...pairs].sort((a, b) => b.messages - a.messages).filter((x) => hit(x, t))) {
+        if (done.has(p.alias) || (onlyEmpty && p.slNote)) continue;
+        const note = style === "custom" ? custom : style === "website" ? p.domain : nameOf(p.domain);
+        pairs.forEach((x) => { if (x.alias === p.alias) x.slNote = note; });
+        done.add(p.alias);
+      }
+    }
+    return { changed: done.size, already: 0, remaining: 0, stopped: null };
   },
   sl_block_sender: async ({ service, alias, blocked }) => {
     await wait(400);

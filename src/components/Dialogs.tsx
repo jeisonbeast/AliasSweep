@@ -510,6 +510,99 @@ export function MergeDialog({ items, onClose, onMerge }: {
   );
 }
 
+// ---------- alias descriptions ----------
+
+export function DescribeDialog({ alias, current, suggestions, onClose, onSave }: {
+  alias: string;
+  current: string;
+  suggestions: { label: string; value: string }[];
+  onClose: () => void;
+  onSave: (note: string) => void;
+}) {
+  const [note, setNote] = useState(current);
+  return (
+    <Modal title="Alias description" onClose={onClose}>
+      <form className="modal-form" onSubmit={(e) => { e.preventDefault(); onSave(note); }}>
+        <div className="modal-body">
+          <p>Saved on <strong>{alias}</strong> at your alias service, where SimpleLogin shows it as the alias's note.</p>
+          <label className="field">
+            <span>Description</span>
+            <input value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="What this alias is for" />
+          </label>
+          {suggestions.length > 0 && (
+            <div className="chips" role="group" aria-label="Fill in">
+              {suggestions.map((sug) => (
+                <button type="button" key={sug.label} className={`chip ${note === sug.value ? "is-on" : ""}`}
+                  onClick={() => setNote(sug.value)} title={sug.value}>
+                  {sug.label}: {sug.value}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <footer className="modal-foot">
+          {current && <button type="button" className="btn btn-left" onClick={() => onSave("")}>Remove description</button>}
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary">Save description</button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+export function DescribeManyDialog({ label, aliases, onClose, onRun }: {
+  label: string;
+  aliases: number;
+  onClose: () => void;
+  onRun: (style: "name" | "website" | "custom", custom: string, onlyEmpty: boolean) => void;
+}) {
+  const [style, setStyle] = useState<"name" | "website" | "custom">("name");
+  const [custom, setCustom] = useState("");
+  const [onlyEmpty, setOnlyEmpty] = useState(true);
+  const options: ["name" | "website" | "custom", string, string][] = [
+    ["name", "Service name", "Netflix"],
+    ["website", "Website", "netflix.com"],
+    ["custom", "The same text for all", ""],
+  ];
+  return (
+    <Modal title={`Describe ${plural(aliases, "alias", "aliases")}`} onClose={onClose}>
+      <form className="modal-form" onSubmit={(e) => { e.preventDefault(); onRun(style, custom, onlyEmpty); }}>
+        <div className="modal-body">
+          <p>
+            Writes a description on each linked alias used with <strong>{label}</strong>, at your alias service. An
+            alias several services write to is named after the one that sends the most.
+          </p>
+          <ul className="folders">
+            {options.map(([value, title, example]) => (
+              <li key={value}>
+                <label className="checkline">
+                  <input type="radio" name="describe-style" checked={style === value} onChange={() => setStyle(value)} />
+                  <span className="folder-name">{title}</span>
+                  {example && <span className="folder-count">for example {example}</span>}
+                </label>
+              </li>
+            ))}
+          </ul>
+          {style === "custom" && (
+            <label className="field">
+              <span>Description</span>
+              <input value={custom} maxLength={200} onChange={(e) => setCustom(e.target.value)} placeholder="What these aliases are for" />
+            </label>
+          )}
+          <label className="checkline">
+            <input type="checkbox" checked={onlyEmpty} onChange={(e) => setOnlyEmpty(e.target.checked)} />
+            Leave aliases that already have a description alone
+          </label>
+        </div>
+        <footer className="modal-foot">
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={style === "custom" && !custom.trim()}>Describe aliases</button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
 // ---------- settings ----------
 
 export function SettingsDialog({ settings, version, onClose, onChange, onReset, onCopyLog }: {

@@ -525,6 +525,49 @@ async fn sl_set_aliases(
     .await
 }
 
+/// Sets or clears one alias's description at its alias service.
+#[tauri::command]
+async fn sl_set_note(state: State<'_, AppState>, email: String, note: String) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || simplelogin::set_alias_note(&db::connect(&path)?, &email, &note, &sl_key)).await
+}
+
+/// Describes every linked alias the targets cover, after the service that writes to it.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn sl_describe_aliases(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    targets: Vec<Target>,
+    style: String,
+    custom: String,
+    only_empty: bool,
+    task_id: Option<u64>,
+) -> CmdResult<simplelogin::SwitchResult> {
+    let path = state.db_path.clone();
+    let stop = stopper(&state, task_id);
+    run(move || {
+        simplelogin::describe_aliases(
+            &db::connect(&path)?,
+            account_id,
+            &targets,
+            &style,
+            &custom,
+            only_empty,
+            &sl_key,
+            &|done, total| {
+                let _ = app.emit(
+                    "progress",
+                    Progress { account_id: 0, phase: "describe".into(), folder: String::new(), done, total },
+                );
+            },
+            &stop,
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 async fn sl_block_sender(state: State<'_, AppState>, service: String, alias: String, blocked: bool) -> CmdResult<u64> {
     let path = state.db_path.clone();
@@ -581,6 +624,8 @@ fn main() {
             sl_sync,
             sl_set_alias,
             sl_block_sender,
+            sl_set_note,
+            sl_describe_aliases,
             sl_set_aliases,
             list_aliases,
             alias_detail,

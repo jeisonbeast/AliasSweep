@@ -50,6 +50,7 @@ struct Remote<'a> {
 enum Call {
     Get,
     Post(Option<serde_json::Value>),
+    Patch(serde_json::Value),
     Delete,
 }
 
@@ -105,6 +106,7 @@ impl<'a> Remote<'a> {
                 Call::Delete => self.sign(self.agent.delete(&url)).call(),
                 Call::Post(Some(body)) => self.sign(self.agent.post(&url)).send_json(body),
                 Call::Post(None) => self.sign(self.agent.post(&url)).send_empty(),
+                Call::Patch(body) => self.sign(self.agent.patch(&url)).send_json(body),
             };
             match result {
                 Err(ureq::Error::StatusCode(429)) if waits < max_waits => {
@@ -461,6 +463,132 @@ pub fn set_aliases_enabled(
         }
         match set_alias_enabled(conn, alias, enabled, key_for) {
             Ok(_) => result.changed += 1,
+            Err(e) => {
+                result.stopped = Some(e.to_string());
+                break;
+            }
+        }
+        step(result.changed, total);
+    }
+    result.remaining = total - result.changed;
+    Ok(result)
+}
+
+// ---------- alias descriptions ----------
+
+/// addy.io keeps descriptions to 200 characters; use the same limit everywhere.
+const NOTE_LIMIT: usize = 200;
+
+fn write_note(conn: &Connection, remote: &Remote, owned: &Owned, email: &str, note: &str) -> Result<()> {
+    let note: String = note.trim().chars().take(NOTE_LIMIT).collect();
+    match remote.kind {
+        Kind::SimpleLogin => {
+            remote
+                .send(&Call::Patch(serde_json::json!({ "note": note })), &format!("/api/aliases/{}", owned.alias_id))
+                .map_err(|e| remote.error(e))?;
+        }
+        Kind::Addy => {
+            let id = owned.remote_id.clone().unwrap_or_default();
+            let value = if note.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(note.clone()) };
+            remote
+                .send(&Call::Patch(serde_json::json!({ "description": value })), &format!("/api/v1/aliases/{id}"))
+                .map_err(|e| remote.error(e))?;
+        }
+    }
+    conn.execute(
+        "UPDATE sl_aliases SET note=? WHERE instance_id=? AND email=?",
+        params![if note.is_empty() { None } else { Some(note) }, owned.instance_id, email.to_lowercase()],
+    )?;
+    Ok(())
+}
+
+/// Sets the description (SimpleLogin calls it a note) of one alias at its
+/// alias service. An empty description clears it.
+pub fn set_alias_note(conn: &Connection, email: &str, note: &str, key_for: &dyn Fn(i64) -> Result<String>) -> Result<()> {
+    let owned = owner_of(conn, email)?;
+    let remote = remote_for(conn, owned.instance_id, &key_for(owned.instance_id)?, &crate::never)?;
+    write_note(conn, &remote, &owned, email, note)
+}
+
+/// Describes many aliases at once, each after the service that writes to it.
+///
+/// `style` is "name" (Netflix), "website" (netflix.com) or "custom" (the given
+/// text for all of them). With `only_empty`, aliases that already have a
+/// description are left alone. An alias several services write to is named
+/// after the busiest one, unless the target names a service.
+#[allow(clippy::too_many_arguments)]
+pub fn describe_aliases(
+    conn: &Connection,
+    account_id: Option<i64>,
+    targets: &[crate::model::Target],
+    style: &str,
+    custom: &str,
+    only_empty: bool,
+    key_for: &dyn Fn(i64) -> Result<String>,
+    step: &dyn Fn(u64, u64),
+    cancel: crate::Cancel,
+) -> Result<SwitchResult> {
+    struct Row {
+        alias: String,
+        service: String,
+        current: Option<String>,
+        kind: String,
+    }
+    let mut picked: std::collections::BTreeMap<String, Row> = Default::default();
+    for t in targets {
+        t.check()?;
+        // Busiest service first, so the first row seen for an alias is the one to name it after.
+        let mut st = conn.prepare(
+            "SELECT m.alias, m.service, a.note, i.kind, COUNT(*) c FROM messages m \
+             JOIN sl_aliases a ON a.email=m.alias JOIN sl_instances i ON i.id=a.instance_id \
+             WHERE (?1 IS NULL OR m.service=?1) AND (?2 IS NULL OR m.alias=?2) AND (?3 IS NULL OR m.account_id=?3) \
+             GROUP BY m.alias, m.service ORDER BY c DESC",
+        )?;
+        let rows = st.query_map(params![t.domain, t.alias, account_id], |r| {
+            Ok(Row { alias: r.get(0)?, service: r.get(1)?, current: r.get(2)?, kind: r.get(3)? })
+        })?;
+        for row in rows {
+            let row = row?;
+            picked.entry(row.alias.clone()).or_insert(row);
+        }
+    }
+
+    let wanted = |row: &Row| -> Result<String> {
+        Ok(match style {
+            "custom" => custom.trim().to_string(),
+            "website" => row.service.rsplit('@').next().unwrap_or(&row.service).to_string(),
+            _ => {
+                let named: Option<String> = conn
+                    .query_row("SELECT name FROM service_names WHERE service=?", [&row.service], |r| r.get(0))
+                    .ok();
+                named.unwrap_or_else(|| crate::db::service_name(&row.service))
+            }
+        })
+    };
+
+    let mut todo = Vec::new();
+    let mut already = 0u64;
+    for row in picked.values() {
+        let has_note = row.current.as_deref().map(|n| !n.trim().is_empty()).unwrap_or(false);
+        let note = wanted(row)?;
+        if (only_empty && has_note) || row.current.as_deref() == Some(note.as_str()) {
+            already += 1;
+        } else {
+            todo.push((row, note));
+        }
+    }
+
+    let mut result = SwitchResult { changed: 0, already, remaining: 0, stopped: None };
+    let total = todo.len() as u64;
+    step(0, total);
+    for (i, (row, note)) in todo.iter().enumerate() {
+        let gap = if row.kind == "addy" { ADDY_PAUSE } else { Duration::from_millis(350) };
+        if cancel() || (i > 0 && crate::pause(cancel, gap).is_err()) {
+            result.stopped = Some("You stopped it.".into());
+            break;
+        }
+        match set_alias_note(conn, &row.alias, note, key_for) {
+            Ok(()) => result.changed += 1,
             Err(e) => {
                 result.stopped = Some(e.to_string());
                 break;

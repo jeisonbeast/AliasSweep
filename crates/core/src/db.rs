@@ -587,7 +587,8 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
            AND (?2='%%' OR m.alias LIKE ?2 OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 \
-                OR EXISTS (SELECT 1 FROM service_names n WHERE n.service=m.service AND lower(n.name) LIKE ?2)) \
+                OR EXISTS (SELECT 1 FROM service_names n WHERE n.service=m.service AND lower(n.name) LIKE ?2) \
+                OR EXISTS (SELECT 1 FROM sl_aliases s WHERE s.email=m.alias AND lower(s.note) LIKE ?2)) \
          GROUP BY m.alias ORDER BY 3 DESC, 2 DESC, 1",
     )?;
     let rows = st

@@ -36,7 +36,7 @@ checksum = "250f629c0161ad8107cf89319e990051fae62832fd343083bea452d93e2205fd"
 
 [[package]]
 name = "aliassweep"
-version = "0.7.0-beta.3"
+version = "0.7.0-beta.4"
 dependencies = [
  "aliassweep-core",
  "keyring",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "aliassweep-core"
-version = "0.7.0-beta.3"
+version = "0.7.0-beta.4"
 dependencies = [
  "anyhow",
  "imap",

@@ -27,6 +27,9 @@ interface Props {
   /** How many of the checked items' aliases can be turned off, and the action. */
   aliasesOn: number;
   onAliasesOffChecked: () => void;
+  /** How many of the checked items' aliases can be described, and the action. */
+  describable: number;
+  onDescribeChecked: () => void;
   onMarkChecked: (mark: Mark) => void;
   onMergeChecked: () => void;
 }
@@ -204,6 +207,7 @@ export function ListPane(p: Props) {
                     <span className="row-title row-addr"><strong>{local}</strong>{host}</span>
                   </span>
                   <span className="row-sub">
+                    {a.slNote && <span className="row-note">{a.slNote}</span>}
                     {a.services > 1 && <span className="tag tag-alias">{a.services} services</span>}
                     {a.slEnabled === false && <span className="tag tag-off">Alias off</span>}
                     {a.services === 1 ? "1 service, last " : "last "}{day(a.lastDate, true)}
@@ -247,6 +251,10 @@ export function ListPane(p: Props) {
                 title="Switch the aliases off at your alias service instead of unsubscribing">
                 Turn off {plural(p.aliasesOn, "alias", "aliases")}
               </button>
+            )}
+            {p.describable > 0 && (
+              <button className="btn btn-small" onClick={p.onDescribeChecked}
+                title="Write a description on these aliases at your alias service">Describe</button>
             )}
             <button className="btn btn-small btn-danger" onClick={p.onDeleteChecked}>Move to Trash</button>
             {isServices && (

@@ -3,6 +3,17 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.7.0-beta.4
+
+- Alias descriptions. Add or edit the description of an alias (SimpleLogin calls
+  it a note), with one-click suggestions for the service name or its website,
+  or type your own.
+- Describe many aliases at once: every alias a service uses, or a whole
+  selection, each named after the service that writes to it. Aliases that
+  already have a description can be left alone.
+- The alias list shows each alias's description and can be searched by it.
+- Works with SimpleLogin and addy.io, hosted or self-hosted.
+
 ## 0.7.0-beta.3
 
 - Settings can hide the "Your cleanup so far" numbers in the sidebar.

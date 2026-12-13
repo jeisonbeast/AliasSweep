@@ -15,6 +15,9 @@ export interface Actions {
   onToggleAlias: (alias: string, enable: boolean) => void;
   onAliasesOff: (targets: Target[], label: string, aliases: number) => void;
   onBlockSender: (pair: Pair, block: boolean) => void;
+  /** Edit one alias's description. `from` supplies the service to suggest. */
+  onDescribe: (alias: string, current: string | null, from: { name: string; domain: string } | null) => void;
+  onDescribeMany: (targets: Target[], label: string, aliases: number) => void;
 }
 
 interface ServiceProps extends Actions {
@@ -31,6 +34,7 @@ export function ServiceDetailView(p: ServiceProps) {
   const whole: Target[] = [{ domain: d.domain }];
   const after = d.aliases.reduce((t, a) => t + a.mailAfterUnsubscribe, 0);
   const aliasesOn = d.aliases.filter((a) => a.slEnabled === true).length;
+  const linked = d.aliases.filter((a) => a.slEnabled !== null).length;
   const splitDomain = d.isSplit ? d.domain.slice(d.domain.lastIndexOf("@") + 1) : d.domain;
 
   return (
@@ -70,6 +74,12 @@ export function ServiceDetailView(p: ServiceProps) {
           {d.mark === "done" ? "Marked done" : "Mark done"}
         </button>
         <button className="pill" onClick={p.onRename}>Rename</button>
+        {linked > 0 && (
+          <button className="pill" title="Write a description on each of these aliases at your alias service"
+            onClick={() => p.onDescribeMany(whole, d.name, linked)}>
+            {linked > 1 ? "Describe aliases" : "Describe alias"}
+          </button>
+        )}
         <button className="pill" onClick={() => p.onSplit(!d.isSplit)}
           title={d.isSplit
             ? `Show everything from ${splitDomain} as one service again`
@@ -146,6 +156,15 @@ export function AliasDetailView(p: AliasProps) {
         </div>
       </header>
 
+      {d.slEnabled !== null && (
+        <div className="organise">
+          <button className="pill" title="The description saved on this alias at your alias service"
+            onClick={() => p.onDescribe(d.alias, d.slNote, d.services[0] ?? null)}>
+            {d.slNote ? "Edit description" : "Add a description"}
+          </button>
+        </div>
+      )}
+
       {d.services.length > 1 && (
         <p className="notice">
           {n(d.services.length)} different services write to this alias. If you gave it to only one of them, it was
@@ -221,7 +240,13 @@ function PairRow({ x, mode, peak, open, actions: p, messages, onOpen }: RowProps
               ? <span className="alias-addr"><strong>{local}</strong>{host}</span>
               : <span className="alias-addr"><strong>{x.name}</strong> {x.domain}</span>}
             <span className="alias-meta">
-              {mode === "alias" && x.slNote && <span>{x.slNote}</span>}
+              {mode === "alias" && x.slEnabled !== null && (
+                <span className="note-edit" role="button" tabIndex={0} title="Edit this alias's description"
+                  onClick={(e) => { e.stopPropagation(); p.onDescribe(x.alias, x.slNote, x); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); p.onDescribe(x.alias, x.slNote, x); } }}>
+                  {x.slNote || "Add description"}
+                </span>
+              )}
               <span>Last email {day(x.lastDate, true)}</span>
               {x.mailAfterUnsubscribe > 0
                 ? <span className="tag tag-warn">{n(x.mailAfterUnsubscribe)} since unsubscribing</span>

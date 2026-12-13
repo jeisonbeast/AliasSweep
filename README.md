@@ -56,6 +56,9 @@ It runs on your own computer. macOS, Windows and Linux.
   add. Give it an API key and it also shows which aliases are switched off, can
   switch one off for you, and can block a sender. On SimpleLogin a block applies
   to one alias; addy.io keeps one blocklist for the whole account.
+- **Describes your aliases.** Put a description on an alias, or on hundreds at
+  once, using the service's name, its website or your own words. It is saved at
+  SimpleLogin or addy.io, so you see it there too.
 - **Works with any IMAP mailbox.** Proton Mail (through Bridge), Gmail, iCloud,
   Fastmail, your own server.
 - **Updates itself.** When a new version is published here, the app offers to
