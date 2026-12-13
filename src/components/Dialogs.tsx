@@ -634,6 +634,24 @@ export function SettingsDialog({ settings, version, onClose, onChange, onReset, 
         </section>
 
         <section>
+          <h3 className="sub-title">Moving mail to Trash</h3>
+          <label className="field">
+            <span>Connections used at the same time</span>
+            <select value={settings.move_connections ?? "3"} onChange={(e) => onChange("move_connections", e.target.value)}>
+              <option value="1">1, gentlest</option>
+              <option value="3">3, the usual</option>
+              <option value="6">6, faster if your mail server keeps up</option>
+              <option value="10">10, the most</option>
+            </select>
+          </label>
+          <p className="hint">
+            More connections move mail sooner when the server can work on them in parallel. Proton Mail Bridge sets
+            no limit for this app; Gmail allows 15 per account, shared with your other mail apps. If moves start
+            failing, choose a lower number.
+          </p>
+        </section>
+
+        <section>
           <h3 className="sub-title">Sidebar</h3>
           <label className="checkline">
             <input type="checkbox" checked={settings.hide_stats !== "1"}

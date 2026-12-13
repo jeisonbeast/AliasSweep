@@ -45,10 +45,14 @@ fn rows_for_id(conn: &Connection, id: i64) -> Result<Vec<Row>> {
     Ok(v)
 }
 
-/// How many connections move mail at the same time. Servers handle each
-/// connection separately, so three in parallel finish a big job much sooner
-/// than one, while staying far below what Gmail or Proton Bridge allow.
-const WORKERS: usize = 3;
+/// How many connections move mail at the same time unless the user chooses
+/// otherwise. Servers handle each connection separately, so several in parallel
+/// finish a big job sooner than one.
+pub const DEFAULT_WORKERS: usize = 3;
+/// The most the app will open. Gmail allows 15 connections per account; Proton
+/// Bridge sets no limit for an app like this one (its own code only caps Apple
+/// Mail, at 60). Ten leaves room for the user's mail app.
+pub const MAX_WORKERS: usize = 10;
 /// A batch starts at this size and then grows or shrinks so each one takes a
 /// few seconds: big enough to be efficient, small enough that the count moves.
 const FIRST_BATCH: usize = 100;
@@ -138,6 +142,7 @@ pub fn delete(
     password_for: &dyn Fn(i64) -> Result<String>,
     progress: &dyn Fn(Progress),
     cancel: Cancel,
+    connections: usize,
 ) -> Result<u64> {
     let mut rows = Vec::new();
     for t in targets {
@@ -178,7 +183,7 @@ pub fn delete(
         }
         let mut items: Vec<(String, u32)> = local.keys().cloned().collect();
         items.sort();
-        let workers = WORKERS.min(items.len().div_ceil(FIRST_BATCH)).max(1);
+        let workers = connections.clamp(1, MAX_WORKERS).min(items.len().div_ceil(FIRST_BATCH)).max(1);
         let list = Mutex::new(VecDeque::from(items));
         let halt = AtomicBool::new(false);
         let (tx, rx) = mpsc::channel::<Result<(String, Vec<u32>)>>();

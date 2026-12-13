@@ -3,6 +3,12 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.7.0-beta.6
+
+- Settings lets you choose how many connections move mail to Trash at once: 1,
+  3 (the default), 6 or 10. Proton Mail Bridge sets no connection limit for this
+  app, so higher numbers are worth trying on a large clean-up.
+
 ## 0.7.0-beta.5
 
 - Moving mail to Trash is faster. Three connections now work at the same time

@@ -270,6 +270,10 @@ async fn delete_mail(
     let stop = stopper(&state, task_id);
     run(move || {
         let mut conn = db::connect(&path)?;
+        // How many connections to use is the user's choice in Settings.
+        let connections = db::get_setting(&conn, "move_connections")?
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(actions::DEFAULT_WORKERS);
         actions::delete(
             &mut conn,
             account_id,
@@ -280,6 +284,7 @@ async fn delete_mail(
                 let _ = app.emit("progress", p);
             },
             &stop,
+            connections,
         )
     })
     .await
@@ -467,7 +472,7 @@ async fn install_update(app: AppHandle) -> CmdResult<()> {
 
 // ---------- settings ----------
 
-const SETTING_KEYS: [&str; 3] = ["update_channel", "auto_scan", "hide_stats"];
+const SETTING_KEYS: [&str; 4] = ["update_channel", "auto_scan", "hide_stats", "move_connections"];
 
 #[tauri::command]
 async fn get_settings(state: State<'_, AppState>) -> CmdResult<std::collections::HashMap<String, String>> {
