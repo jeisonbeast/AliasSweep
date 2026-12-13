@@ -6,9 +6,12 @@ delete: CAPABILITY, LOGIN, LIST, SELECT, UID SEARCH/FETCH/MOVE, LOGOUT.
 Usage: fake_imap.py [port] [cert.pem key.pem [implicit]]
 With a certificate it offers STARTTLS; add "implicit" to speak TLS from the first byte.
 """
+import os
 import re
 import socketserver
 import sys
+import threading
+import time
 
 def msg(i, sender, original, alias, extra=""):
     return (
@@ -28,6 +31,11 @@ for i in range(41, 61):
 for i in range(1, 6):
     BOXES["Archive"][i] = msg(100 + i, "Netflix", "Netflix <info@mailer.netflix.com>", "netflix0@alias.test", UNSUB)
 NEXT = {"Trash": 1}
+LOCK = threading.Lock()
+MOVE_DELAY = float(os.environ.get("FAKE_IMAP_MOVE_DELAY_MS", "0")) / 1000
+# FAKE_IMAP_EXTRA=6000 adds that many more messages to the inbox, for timing runs.
+for i in range(1000, 1000 + int(os.environ.get("FAKE_IMAP_EXTRA", "0"))):
+    BOXES["INBOX"][i] = msg(i, "Bulk", "Bulk <news@bulk.example>", "bulk@alias.test")
 
 def expand(spec, uids):
     out = set()
@@ -95,9 +103,13 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd.startswith("UID MOVE"):
                 m = re.match(r"UID MOVE (\S+) (.+)", rest, re.I)
                 dest = m.group(2).strip('"')
-                for uid in expand(m.group(1), list(BOXES[box])):
-                    BOXES[dest][NEXT.setdefault(dest, 1000)] = BOXES[box].pop(uid)
-                    NEXT[dest] += 1
+                moving = expand(m.group(1), list(BOXES[box]))
+                # Optional: pretend each message takes a moment, like a slow bridge.
+                time.sleep(MOVE_DELAY * len(moving))
+                with LOCK:
+                    for uid in moving:
+                        BOXES[dest][NEXT.setdefault(dest, 1000)] = BOXES[box].pop(uid)
+                        NEXT[dest] += 1
             elif cmd.startswith("LOGOUT"):
                 self.send(f"* BYE\r\n{tag} OK done\r\n")
                 return

@@ -3,6 +3,15 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.7.0-beta.5
+
+- Moving mail to Trash is faster. Three connections now work at the same time
+  instead of one, and each sends bigger batches when the server keeps up and
+  smaller ones when it doesn't. On a slow test server, 6,000 emails took 5
+  seconds instead of 12.
+- What was already moved is still recorded if a move is stopped or fails
+  part-way.
+
 ## 0.7.0-beta.4
 
 - Alias descriptions. Add or edit the description of an alias (SimpleLogin calls
