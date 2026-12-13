@@ -135,6 +135,12 @@ async fn stats(state: State<'_, AppState>, account_id: Option<i64>) -> CmdResult
 }
 
 #[tauri::command]
+async fn activity(state: State<'_, AppState>) -> CmdResult<Activity> {
+    let path = state.db_path.clone();
+    run(move || db::activity(&db::open(&path)?)).await
+}
+
+#[tauri::command]
 async fn list_services(state: State<'_, AppState>, account_id: Option<i64>, search: String) -> CmdResult<Vec<ServiceSummary>> {
     let path = state.db_path.clone();
     run(move || db::list_services(&db::open(&path)?, account_id, &search)).await
@@ -398,6 +404,7 @@ fn main() {
             set_folder_enabled,
             sync_account,
             stats,
+            activity,
             list_services,
             service_detail,
             list_messages,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText, onProgress, RELEASES_URL } from "./lib/api";
 import type {
-  Account, AliasDetail, AliasSummary, Mark, Pair, Progress, ServiceDetail, ServiceSummary,
+  Account, Activity, AliasDetail, AliasSummary, Mark, Pair, Progress, ServiceDetail, ServiceSummary,
   SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
 } from "./lib/types";
 import { plural } from "./lib/format";
@@ -30,6 +30,7 @@ export default function App() {
   const [services, setServices] = useState<ServiceSummary[]>([]);
   const [aliases, setAliases] = useState<AliasSummary[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
+  const [activity, setActivity] = useState<Activity | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [serviceDetail, setServiceDetail] = useState<ServiceDetail | null>(null);
   const [aliasDetail, setAliasDetail] = useState<AliasDetail | null>(null);
@@ -50,9 +51,10 @@ export default function App() {
   }, []);
 
   const loadList = useCallback(async () => {
-    const [list, byAlias, st] = await Promise.all([
-      api.listServices(accountId, search), api.listAliases(accountId, search), api.stats(accountId),
+    const [list, byAlias, st, done] = await Promise.all([
+      api.listServices(accountId, search), api.listAliases(accountId, search), api.stats(accountId), api.activity(),
     ]);
+    setActivity(done);
     setServices(list);
     setAliases(byAlias);
     setStats(st);
@@ -246,7 +248,7 @@ export default function App() {
         onEditAccount={(account) => setDialog({ kind: "account", account })}
         onSimpleLogin={() => setDialog({ kind: "simplelogin" })}
         onSync={() => sync(accountId ? accounts.filter((a) => a.id === accountId) : accounts)}
-        version={appVersion} update={update} onCheckUpdate={checkForUpdate} onInstallUpdate={installUpdate} />
+        version={appVersion} activity={activity} update={update} onCheckUpdate={checkForUpdate} onInstallUpdate={installUpdate} />
 
       {first ? (
         <main className="welcome">

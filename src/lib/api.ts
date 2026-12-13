@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { mock } from "./mock";
 import type {
-  Account, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Progress, ServiceDetail, ServiceSummary,
+  Account, Activity, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Progress, ServiceDetail, ServiceSummary,
   SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
 } from "./types";
 
@@ -21,6 +21,7 @@ export const api = {
   setFolderEnabled: (folderId: number, enabled: boolean) => call<void>("set_folder_enabled", { folderId, enabled }),
   syncAccount: (accountId: number) => call<{ added: number; removed: number }>("sync_account", { accountId }),
   stats: (accountId: number | null) => call<Stats>("stats", { accountId }),
+  activity: () => call<Activity>("activity"),
   listServices: (accountId: number | null, search: string) =>
     call<ServiceSummary[]>("list_services", { accountId, search }),
   serviceDetail: (accountId: number | null, domain: string) =>

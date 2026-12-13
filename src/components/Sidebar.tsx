@@ -1,5 +1,5 @@
-import type { Account, Progress, SlInstance, UpdateInfo } from "../lib/types";
-import { n } from "../lib/format";
+import type { Account, Activity, Progress, SlInstance, UpdateInfo } from "../lib/types";
+import { duration, n, SECONDS, secondsSaved } from "../lib/format";
 import { isDesktop } from "../lib/api";
 import { GearIcon, InboxIcon, MaskIcon, PlusIcon, StackIcon, SyncIcon } from "./Icons";
 
@@ -14,6 +14,7 @@ interface Props {
   onSimpleLogin: () => void;
   onSync: () => void;
   version: string;
+  activity: Activity | null;
   update: UpdateInfo | null;
   onCheckUpdate: () => void;
   onInstallUpdate: () => void;
@@ -56,6 +57,22 @@ export function Sidebar(p: Props) {
       <button className="side-item side-add" onClick={p.onSimpleLogin}>
         <PlusIcon /> <span className="side-label">{p.instances.length ? "Manage" : "Link SimpleLogin"}</span>
       </button>
+
+      {p.activity && secondsSaved(p.activity) > 0 && (
+        <>
+          <h2 className="side-heading">Your cleanup so far</h2>
+          <dl className="tally">
+            <div><dt>Emails moved to Trash</dt><dd>{n(p.activity.trashed)}</dd></div>
+            <div><dt>Unsubscribed</dt><dd>{n(p.activity.unsubscribed)}</dd></div>
+            {p.activity.sendersBlocked > 0 && <div><dt>Senders blocked</dt><dd>{n(p.activity.sendersBlocked)}</dd></div>}
+            {p.activity.aliasesOff > 0 && <div><dt>Aliases turned off</dt><dd>{n(p.activity.aliasesOff)}</dd></div>}
+            <div className="tally-time"
+              title={`An estimate of doing the same by hand: ${SECONDS.unsubscribe} seconds per unsubscribe, ${SECONDS.trash} seconds per email, ${SECONDS.senderBlock} per blocked sender and ${SECONDS.aliasOff} per alias.`}>
+              <dt>Est. time saved</dt><dd>{duration(secondsSaved(p.activity))}</dd>
+            </div>
+          </dl>
+        </>
+      )}
 
       <div className="side-foot">
         {p.busy ? (

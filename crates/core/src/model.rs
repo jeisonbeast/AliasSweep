@@ -184,3 +184,14 @@ pub struct SlInstance {
     #[serde(default)]
     pub aliases: i64,
 }
+
+/// What the user has done with the app so far.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    pub trashed: i64,
+    pub unsubscribed: i64,
+    pub links_opened: i64,
+    pub aliases_off: i64,
+    pub senders_blocked: i64,
+}

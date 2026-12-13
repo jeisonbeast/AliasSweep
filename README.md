@@ -36,6 +36,8 @@ It runs on your own computer. macOS, Windows and Linux.
   drops out of the review list. Merge services when one company sends from
   several domains, rename them, or split a mailing platform's domain so each
   brand on it shows separately.
+- **Keeps a tally.** The sidebar counts the emails you have thrown away and the
+  unsubscribes you have sent, with a rough estimate of the time that saved you.
 - **Moves mail to Trash**, not into the void. If you delete something by
   mistake it is still in your Trash folder.
 - **Knows SimpleLogin**, both simplelogin.io and a server you host yourself. It

@@ -194,6 +194,11 @@ pub fn unsubscribe(
                 "INSERT OR REPLACE INTO unsubscribes (domain, alias, status, detail, at) VALUES (?,?,?,?,?)",
                 params![domain, alias, status, detail, crate::now()],
             )?;
+            match status.as_str() {
+                "done" | "sent" => db::bump(conn, "unsubscribed", 1)?,
+                "open" => db::bump(conn, "links_opened", 1)?,
+                _ => {}
+            }
         }
         out.push(UnsubscribeResult { domain, alias, status, detail, url });
     }

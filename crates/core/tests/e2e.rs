@@ -68,5 +68,7 @@ fn sync_group_and_delete() {
     let nothing = Target { domain: None, alias: None };
     assert!(actions::delete(&mut conn, None, &[nothing], &[], &|_| Ok("pw".into()), &|_| {}).is_err());
     assert_eq!(db::stats(&conn, None).unwrap().messages, 13);
+    // Every email moved to Trash is counted: 18 + 20 + 14.
+    assert_eq!(db::activity(&conn).unwrap().trashed, 52);
     let _ = std::fs::remove_file(&path);
 }

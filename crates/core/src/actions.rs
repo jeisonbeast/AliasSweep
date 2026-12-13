@@ -127,6 +127,7 @@ pub fn delete(
             for r in &rows {
                 tx.execute("DELETE FROM messages WHERE id=?", [r.id])?;
             }
+            db::bump(&tx, "trashed", rows.len() as u64)?;
             tx.commit()?;
         }
         with_session!(&mut session, s => { let _ = s.logout(); });

@@ -29,3 +29,26 @@ export function splitAddress(addr: string): [string, string] {
   const at = addr.lastIndexOf("@");
   return at < 0 ? [addr, ""] : [addr.slice(0, at), addr.slice(at)];
 }
+
+/**
+ * A rough estimate of the time the same cleanup would take by hand:
+ * opening a message and working through its unsubscribe page, deleting mail
+ * one message at a time, and switching things in the SimpleLogin dashboard.
+ */
+export const SECONDS = { unsubscribe: 40, trash: 2, aliasOff: 20, senderBlock: 30 };
+
+export function secondsSaved(a: { trashed: number; unsubscribed: number; aliasesOff: number; sendersBlocked: number }): number {
+  return a.unsubscribed * SECONDS.unsubscribe + a.trashed * SECONDS.trash
+    + a.aliasesOff * SECONDS.aliasOff + a.sendersBlocked * SECONDS.senderBlock;
+}
+
+/** "under a minute", "12 min", "3 h 5 min", "2 days 4 h". */
+export function duration(seconds: number): string {
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 1) return "under a minute";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days} ${days === 1 ? "day" : "days"} ${hours % 24} h` : `${days} ${days === 1 ? "day" : "days"}`;
+}

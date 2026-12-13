@@ -92,6 +92,11 @@ CREATE TABLE IF NOT EXISTS service_marks (
 CREATE TABLE IF NOT EXISTS split_domains (
   domain TEXT PRIMARY KEY
 );
+-- Running totals of what the user has done with the app.
+CREATE TABLE IF NOT EXISTS activity (
+  key TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
 -- Senders blocked on one alias through SimpleLogin.
 CREATE TABLE IF NOT EXISTS sl_blocks (
   service TEXT NOT NULL,
@@ -129,7 +134,44 @@ pub fn open(path: &Path) -> Result<Connection> {
         "UPDATE messages SET service=sender_domain WHERE service=''; \
          CREATE INDEX IF NOT EXISTS idx_messages_service ON messages(service, alias);",
     )?;
+    // Added in 0.3.1: running totals. Unsubscribes made before then are still on
+    // record, so start that total from them; earlier Trash moves were not counted.
+    let fresh: bool = !conn.prepare("SELECT 1 FROM activity LIMIT 1")?.exists([])?;
+    if fresh {
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO activity (key, value) \
+             SELECT 'unsubscribed', COUNT(*) FROM unsubscribes WHERE status IN ('done','sent'); \
+             INSERT OR IGNORE INTO activity (key, value) \
+             SELECT 'senders_blocked', COUNT(*) FROM sl_blocks;",
+        )?;
+    }
     Ok(conn)
+}
+
+// ---------- activity totals ----------
+
+/// Adds to one of the running totals shown in the sidebar.
+pub fn bump(conn: &Connection, key: &str, by: u64) -> Result<()> {
+    if by > 0 {
+        conn.execute(
+            "INSERT INTO activity (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = value + ?2",
+            params![key, by as i64],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn activity(conn: &Connection) -> Result<Activity> {
+    let get = |key: &str| -> Result<i64> {
+        Ok(conn.query_row("SELECT value FROM activity WHERE key=?", [key], |r| r.get(0)).optional()?.unwrap_or(0))
+    };
+    Ok(Activity {
+        trashed: get("trashed")?,
+        unsubscribed: get("unsubscribed")?,
+        links_opened: get("links_opened")?,
+        aliases_off: get("aliases_off")?,
+        senders_blocked: get("senders_blocked")?,
+    })
 }
 
 // ---------- accounts ----------

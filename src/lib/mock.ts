@@ -78,6 +78,7 @@ Object.assign(pairs.find((p) => p.domain === "medium.com")!, {
 marks.set("paypal.com", "keep");
 marks.set("zoom.us", "done");
 
+const totals = { trashed: 4812, unsubscribed: 137, linksOpened: 9, aliasesOff: 21, sendersBlocked: 6 };
 const nameOf = (domain: string) => names.get(domain) ?? derived(domain);
 const wait = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 const hit = (p: Pair, t: Target) => (!t.domain || p.domain === t.domain) && (!t.alias || p.alias === t.alias);
@@ -139,6 +140,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
     services: new Set(pairs.map((p) => p.domain)).size,
     aliases: new Set(pairs.map((p) => p.alias)).size,
   }),
+  activity: async () => ({ ...totals }),
   list_services: async ({ search }): Promise<ServiceSummary[]> => {
     const q = (search as string).trim().toLowerCase();
     const by = new Map<string, Pair[]>();
@@ -193,6 +195,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       moved += sum(pairs.filter((p) => hit(p, t)));
       pairs = pairs.filter((p) => !hit(p, t));
     }
+    totals.trashed += moved;
     return moved;
   },
   unsubscribe: async ({ targets }): Promise<UnsubscribeResult[]> => {
@@ -203,6 +206,8 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       for (const p of pairs.filter((x) => hit(x, t))) {
         const kind = !p.canUnsubscribe ? "none" : (["done", "done", "sent", "open"] as const)[i++ % 4];
         if (kind !== "none") Object.assign(p, { unsubscribedAt: NOW, unsubscribeStatus: kind, mailAfterUnsubscribe: 0 });
+        if (kind === "done" || kind === "sent") totals.unsubscribed += 1;
+        if (kind === "open") totals.linksOpened += 1;
         out.push({
           domain: p.domain, alias: p.alias, status: kind,
           detail: {

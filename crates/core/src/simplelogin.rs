@@ -174,6 +174,9 @@ pub fn set_alias_enabled(
             .body_mut()
             .read_json()?;
         state = t.enabled;
+        if !state {
+            crate::db::bump(conn, "aliases_off", 1)?;
+        }
     }
     conn.execute(
         "UPDATE sl_aliases SET enabled=? WHERE instance_id=? AND alias_id=?",
@@ -269,6 +272,11 @@ pub fn set_sender_blocked(
         return Err(anyhow!("SimpleLogin has no contact for this sender on {alias}, so there is nothing to block."));
     }
     if blocked {
+        let already: bool =
+            conn.prepare("SELECT 1 FROM sl_blocks WHERE service=? AND alias=?")?.exists(params![service, alias])?;
+        if !already {
+            crate::db::bump(conn, "senders_blocked", 1)?;
+        }
         conn.execute(
             "INSERT OR REPLACE INTO sl_blocks (service, alias, at) VALUES (?,?,?)",
             params![service, alias, crate::now()],

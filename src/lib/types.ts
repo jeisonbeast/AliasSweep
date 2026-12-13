@@ -136,3 +136,12 @@ export interface UpdateInfo {
   version: string;
   notes: string;
 }
+
+/** Running totals of what the user has done with the app. */
+export interface Activity {
+  trashed: number;
+  unsubscribed: number;
+  linksOpened: number;
+  aliasesOff: number;
+  sendersBlocked: number;
+}
