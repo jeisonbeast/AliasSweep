@@ -52,6 +52,7 @@ let pairs: Pair[] = [];
 const names = new Map<string, string>();
 const marks = new Map<string, Mark>();
 const merged = new Map<string, string[]>();
+const aliasDone = new Set<string>();
 
 function pair(domain: string, alias: string, messages: number, age: number, canUnsubscribe: boolean, i = 0): Pair {
   return {
@@ -191,7 +192,8 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
     return [...by.entries()]
       .filter(([a, list]) => !q || a.includes(q) || list.some((p) => p.domain.includes(q)))
       .map(([alias, list]) => ({
-        alias, messages: sum(list), services: list.length, lastDate: Math.max(...list.map((p) => p.lastDate)),
+        alias, mark: aliasDone.has(alias) ? "done" as const : null,
+        messages: sum(list), services: list.length, lastDate: Math.max(...list.map((p) => p.lastDate)),
         slEnabled: list[0].slEnabled, slNote: list[0].slNote,
       }))
       .sort((a, b) => b.services - a.services || b.messages - a.messages);
@@ -200,7 +202,8 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
     const list = pairs.filter((p) => p.alias === alias).sort((a, b) => b.messages - a.messages);
     if (!list.length) throw "That alias has no mail left.";
     return {
-      alias, messages: sum(list), slEnabled: list[0].slEnabled, slNote: list[0].slNote,
+      alias, mark: aliasDone.has(alias) ? "done" : null,
+      messages: sum(list), slEnabled: list[0].slEnabled, slNote: list[0].slNote,
       services: list.map((p) => ({ ...p, name: nameOf(p.domain) })),
     };
   },
@@ -246,6 +249,9 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   set_mark: async ({ services, mark }) => {
     (services as string[]).forEach((s) => (mark ? marks.set(s, mark) : marks.delete(s)));
   },
+  set_alias_mark: async ({ aliases, mark }) => {
+    (aliases as string[]).forEach((a) => (mark ? aliasDone.add(a) : aliasDone.delete(a)));
+  },
   rename_service: async ({ service, name }) => { name.trim() ? names.set(service, name.trim()) : names.delete(service); },
   merge_services: async ({ sources, target, name }) => {
     const others = (sources as string[]).filter((s) => s !== target);
@@ -278,7 +284,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   cancel_task: async ({ taskId }) => { stopped.add(taskId); },
   set_pending: async () => undefined,
   quit: async () => undefined,
-  app_version: async () => "0.7.0-beta.6",
+  app_version: async () => "0.7.0-beta.7",
   // Set ?update in the address bar to preview the update card with notes.
   check_update: async () => (location.search.includes("update")
     ? { version: "0.8.0", notes: "- Stop button for the task in progress.\n- A scan shows which folder it is on, so there is\n  always something to see.\n- Tidier sidebar footer." }

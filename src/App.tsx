@@ -410,15 +410,7 @@ export default function App() {
     }
   };
 
-  const copyLog = async () => {
-    const text = [
-      `AliasSweep ${appVersion} (${settings.update_channel === "beta" ? "beta" : "finished"} versions)`,
-      navigator.userAgent,
-      `${accounts?.length ?? 0} mailboxes, ${instances.length} alias services, ${stats?.messages ?? 0} emails indexed`,
-      busy ? `Running now: ${busy}` : "Nothing running",
-      "",
-      ...log.current,
-    ].join("\n");
+  const copyText = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       return true;
@@ -432,6 +424,18 @@ export default function App() {
       box.remove();
       return ok;
     }
+  };
+
+  const copyLog = () => {
+    const text = [
+      `AliasSweep ${appVersion} (${settings.update_channel === "beta" ? "beta" : "finished"} versions)`,
+      navigator.userAgent,
+      `${accounts?.length ?? 0} mailboxes, ${instances.length} alias services, ${stats?.messages ?? 0} emails indexed`,
+      busy ? `Running now: ${busy}` : "Nothing running",
+      "",
+      ...log.current,
+    ].join("\n");
+    return copyText(text);
   };
 
   /** For when the list looks wrong: stop everything, forget what was read, read it all again. */
@@ -456,11 +460,33 @@ export default function App() {
     }, "update");
   };
 
+  // What the list currently shows, in order (reported by the list pane).
+  const visible = useRef<string[]>([]);
+
+  /** After the open item is marked, open the one that followed it, so cleaning up is one click per item. */
+  const moveOn = (marked: string[]) => {
+    if (!selected || !marked.includes(selected)) return;
+    const keys = visible.current;
+    const at = keys.indexOf(selected);
+    const next = keys.slice(at + 1).find((k) => !marked.includes(k))
+      ?? keys.slice(0, Math.max(at, 0)).reverse().find((k) => !marked.includes(k));
+    setSelected(next ?? null);
+  };
+
+  const markAliases = (list: string[], mark: "done" | null) =>
+    organise(async () => {
+      await api.setAliasMark(list, mark);
+      setChecked(new Set());
+      if (mark) moveOn(list);
+    }, mark && list.length > 1 ? `Marked ${plural(list.length, "alias", "aliases")} done.` : undefined);
+
   const markServices = (list: string[], mark: Mark) =>
     organise(async () => {
       await api.setMark(list, mark);
       setChecked(new Set());
-    }, mark === "keep" ? `Kept ${plural(list.length, "service")}. Find them under "Kept".`
+      if (mark) moveOn(list);
+    }, list.length < 2 ? undefined
+      : mark === "keep" ? `Kept ${plural(list.length, "service")}. Find them under "Kept".`
       : mark === "done" ? `Marked ${plural(list.length, "service")} done.` : undefined);
 
   const isServices = view === "services";
@@ -491,6 +517,7 @@ export default function App() {
       ] : [],
     }),
     onDescribeMany: (targets, label, count) => setDialog({ kind: "describeMany", targets, label, aliases: count }),
+    onCopy: async (text) => notify((await copyText(text)) ? `Copied ${text}` : "Couldn't copy to the clipboard.", false),
   };
 
   return (
@@ -559,7 +586,8 @@ export default function App() {
                 ? checkedServices.reduce((t, s) => t + s.aliasesOn, 0)
                 : checkedAliases.filter((a) => a.slEnabled !== null).length,
             })}
-            onMarkChecked={(mark) => markServices([...checked], mark)}
+            onVisible={(keys) => { visible.current = keys; }}
+            onMarkChecked={(mark) => (isServices ? markServices([...checked], mark) : markAliases([...checked], mark ? "done" : null))}
             onMergeChecked={() => setDialog({
               kind: "merge", items: checkedServices.map((s) => ({ domain: s.domain, name: s.name, messages: s.messages })),
             })} />
@@ -582,7 +610,7 @@ export default function App() {
                     on ? `Each sender on ${domain} is now its own service.` : `${domain} is one service again.`);
                 }} />
             ) : !isServices && aliasDetail ? (
-              <AliasDetailView detail={aliasDetail} {...actions} />
+              <AliasDetailView detail={aliasDetail} {...actions} onMark={(mark) => markAliases([aliasDetail.alias], mark)} />
             ) : (
               <div className="placeholder">
                 {stats && stats.messages === 0 ? (

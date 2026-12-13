@@ -197,7 +197,7 @@ input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; margin:
 .note-edit { border-bottom: 1px dashed var(--line-strong); cursor: default; }
 .note-edit:hover { color: var(--ink); border-bottom-color: var(--faint); }
 .row-note { color: var(--ink); margin-right: 8px; }
-.detail-actions { flex-wrap: wrap; justify-content: flex-end; }
+.detail-actions { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
 .tag-alias { background: var(--accent-soft); color: var(--accent); }
 .tag-done { background: var(--raised); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .tag-off { background: var(--off-soft); color: var(--off); }
@@ -213,12 +213,19 @@ input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; margin:
 /* ---------- detail ---------- */
 .detail-pane { min-width: 0; min-height: 0; overflow-y: auto; background: var(--surface); }
 .detail { max-width: 860px; padding: 26px 30px 48px; }
-.detail-head { display: flex; align-items: center; gap: 14px; }
-.detail-title { flex: 1; min-width: 0; }
+.detail-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 14px; }
+.detail-title { flex: 1 1 300px; min-width: 0; }
 .detail-title h1 { font-size: 21px; font-weight: 680; letter-spacing: -0.015em; line-height: 1.2; }
 .detail-title p { color: var(--muted); font-variant-numeric: tabular-nums; }
 .detail-actions { display: flex; gap: 8px; flex: none; }
 .alias-title { display: flex; flex-wrap: wrap; font-size: 19px; }
+.copy-title { display: inline-flex; flex-wrap: wrap; align-items: baseline; border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; letter-spacing: inherit; border-radius: 6px; }
+.copy-hint { margin-left: 8px; color: var(--faint); opacity: 0; transition: opacity 0.12s; align-self: center; display: inline-grid; }
+.copy-title:hover .copy-hint, .copy-title:focus-visible .copy-hint { opacity: 1; }
+.copy-title:hover .alias-host { color: var(--ink); }
+.copy-inline { display: inline-grid; vertical-align: -3px; margin-left: 6px; color: var(--faint); opacity: 0; border-radius: 4px; }
+.alias-row:hover .copy-inline, .copy-inline:focus-visible { opacity: 1; }
+.copy-inline:hover { color: var(--ink); }
 .alias-title span { user-select: text; }
 .alias-host { color: var(--muted); font-weight: 500; }
 .organise { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 0 58px; }

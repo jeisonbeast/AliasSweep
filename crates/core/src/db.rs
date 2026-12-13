@@ -88,6 +88,12 @@ CREATE TABLE IF NOT EXISTS service_marks (
   mark TEXT NOT NULL,
   at INTEGER NOT NULL
 );
+-- Aliases the user has finished with ('done').
+CREATE TABLE IF NOT EXISTS alias_marks (
+  alias TEXT PRIMARY KEY,
+  mark TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
 -- Shared sending domains where every sender address is its own service.
 CREATE TABLE IF NOT EXISTS split_domains (
   domain TEXT PRIMARY KEY
@@ -452,6 +458,24 @@ pub fn set_mark(conn: &Connection, services: &[String], mark: Option<&str>) -> R
     Ok(())
 }
 
+/// Marks aliases "done" so they leave the review list; `None` clears the mark.
+pub fn set_alias_mark(conn: &Connection, aliases: &[String], mark: Option<&str>) -> Result<()> {
+    for a in aliases {
+        match mark {
+            Some("done") => {
+                conn.execute(
+                    "INSERT OR REPLACE INTO alias_marks (alias, mark, at) VALUES (?, 'done', ?)",
+                    params![a.to_lowercase(), crate::now()],
+                )?;
+            }
+            _ => {
+                conn.execute("DELETE FROM alias_marks WHERE alias=?", [a.to_lowercase()])?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // ---------- browsing ----------
 
 pub fn stats(conn: &Connection, account_id: Option<i64>) -> Result<Stats> {
@@ -583,7 +607,8 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
     let mut st = conn.prepare(
         "SELECT m.alias, COUNT(DISTINCT m.dedup_key), COUNT(DISTINCT m.service), MAX(m.date), \
            (SELECT s.enabled FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
-           (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1) \
+           (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
+           (SELECT k.mark FROM alias_marks k WHERE k.alias=m.alias) \
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
            AND (?2='%%' OR m.alias LIKE ?2 OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 \
@@ -600,6 +625,7 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
                 last_date: r.get(3)?,
                 sl_enabled: r.get(4)?,
                 sl_note: r.get(5)?,
+                mark: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -616,8 +642,11 @@ pub fn alias_detail(conn: &Connection, account_id: Option<i64>, alias: &str) -> 
     let sl: Option<(bool, Option<String>)> = conn
         .query_row("SELECT enabled, note FROM sl_aliases WHERE email=? LIMIT 1", [alias], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
+    let mark: Option<String> =
+        conn.query_row("SELECT mark FROM alias_marks WHERE alias=?", [alias], |r| r.get(0)).optional()?;
     Ok(AliasDetail {
         alias: alias.to_string(),
+        mark,
         messages,
         sl_enabled: sl.as_ref().map(|s| s.0),
         sl_note: sl.and_then(|s| s.1),

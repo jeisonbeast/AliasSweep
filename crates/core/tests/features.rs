@@ -100,6 +100,12 @@ fn marks_alias_view_and_still_mailing() {
     assert_eq!(aliases[1].services, 1);
     let detail = db::alias_detail(&conn, None, "shared@x.test").unwrap();
     assert_eq!(detail.services.len(), 3);
+    // An alias can be marked done, and cleared again.
+    db::set_alias_mark(&conn, &["Shared@x.test".into()], Some("done")).unwrap();
+    assert_eq!(db::list_aliases(&conn, None, "").unwrap()[0].mark.as_deref(), Some("done"));
+    assert_eq!(db::alias_detail(&conn, None, "shared@x.test").unwrap().mark.as_deref(), Some("done"));
+    db::set_alias_mark(&conn, &["shared@x.test".into()], None).unwrap();
+    assert!(db::list_aliases(&conn, None, "").unwrap()[0].mark.is_none());
     assert_eq!(db::list_messages(&conn, None, None, Some("shared@x.test"), 50).unwrap().len(), 3);
 
     // Unsubscribed on day 10. Mail on day 11 is inside the grace period; day 20 is not.

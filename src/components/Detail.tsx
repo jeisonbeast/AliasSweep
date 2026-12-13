@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import type { AliasDetail, Mark, MessageRow, Pair, ServiceDetail, Target } from "../lib/types";
 import { day, n, plural, splitAddress } from "../lib/format";
 import { Monogram } from "./Monogram";
-import { ChevronIcon, TrashIcon } from "./Icons";
+import { ChevronIcon, CopyIcon, TrashIcon } from "./Icons";
 
 export interface Actions {
   disabled: boolean;
@@ -18,6 +18,7 @@ export interface Actions {
   /** Edit one alias's description. `from` supplies the service to suggest. */
   onDescribe: (alias: string, current: string | null, from: { name: string; domain: string } | null) => void;
   onDescribeMany: (targets: Target[], label: string, aliases: number) => void;
+  onCopy: (text: string) => void;
 }
 
 interface ServiceProps extends Actions {
@@ -118,6 +119,7 @@ export function ServiceDetailView(p: ServiceProps) {
 
 interface AliasProps extends Actions {
   detail: AliasDetail;
+  onMark: (mark: "done" | null) => void;
 }
 
 export function AliasDetailView(p: AliasProps) {
@@ -131,7 +133,12 @@ export function AliasDetailView(p: AliasProps) {
       <header className="detail-head">
         <span className="mono mono-lg mono-alias" aria-hidden="true">@</span>
         <div className="detail-title">
-          <h1 className="alias-title"><span>{local}</span><span className="alias-host">{host}</span></h1>
+          <h1 className="alias-title">
+            <button className="copy-title" onClick={() => p.onCopy(d.alias)} title="Copy this address">
+              <span>{local}</span><span className="alias-host">{host}</span>
+              <span className="copy-hint"><CopyIcon /></span>
+            </button>
+          </h1>
           <p>
             {plural(d.messages, "email")} from {plural(d.services.length, "service")}
             {d.slNote ? `, noted "${d.slNote}"` : ""}
@@ -156,14 +163,20 @@ export function AliasDetailView(p: AliasProps) {
         </div>
       </header>
 
-      {d.slEnabled !== null && (
-        <div className="organise">
+      <div className="organise">
+        <button className={`pill ${d.mark === "done" ? "is-on" : ""}`} aria-pressed={d.mark === "done"}
+          title="You've dealt with this alias. It leaves the review list and the next one opens."
+          onClick={() => p.onMark(d.mark === "done" ? null : "done")}>
+          {d.mark === "done" ? "Marked done" : "Mark done"}
+        </button>
+        <button className="pill" onClick={() => p.onCopy(d.alias)}>Copy address</button>
+        {d.slEnabled !== null && (
           <button className="pill" title="The description saved on this alias at your alias service"
             onClick={() => p.onDescribe(d.alias, d.slNote, d.services[0] ?? null)}>
             {d.slNote ? "Edit description" : "Add a description"}
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       {d.services.length > 1 && (
         <p className="notice">
@@ -237,7 +250,16 @@ function PairRow({ x, mode, peak, open, actions: p, messages, onOpen }: RowProps
           {mode === "service" && <Monogram name={x.name} domain={x.domain} />}
           <span className="alias-text">
             {mode === "alias"
-              ? <span className="alias-addr"><strong>{local}</strong>{host}</span>
+              ? (
+                <span className="alias-addr">
+                  <strong>{local}</strong>{host}
+                  <span className="copy-inline" role="button" tabIndex={0} title="Copy this address" aria-label={`Copy ${x.alias}`}
+                    onClick={(e) => { e.stopPropagation(); p.onCopy(x.alias); }}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); p.onCopy(x.alias); } }}>
+                    <CopyIcon />
+                  </span>
+                </span>
+              )
               : <span className="alias-addr"><strong>{x.name}</strong> {x.domain}</span>}
             <span className="alias-meta">
               {mode === "alias" && x.slEnabled !== null && (

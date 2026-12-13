@@ -3,6 +3,15 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.7.0-beta.7
+
+- Click an alias's address on its page to copy it. Alias rows on a service's
+  page have a copy button too.
+- Aliases can be marked done, like services. A done alias leaves the "To review"
+  list and can be found again under "Done".
+- Marking the open service or alias done (or kept) opens the next one in the
+  list, so you can work down the list one click at a time.
+
 ## 0.7.0-beta.6
 
 - Settings lets you choose how many connections move mail to Trash at once: 1,

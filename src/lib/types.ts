@@ -81,6 +81,7 @@ export interface ServiceDetail {
 
 export interface AliasSummary {
   alias: string;
+  mark: "done" | null;
   messages: number;
   services: number;
   lastDate: number;
@@ -90,6 +91,7 @@ export interface AliasSummary {
 
 export interface AliasDetail {
   alias: string;
+  mark: "done" | null;
   messages: number;
   slEnabled: boolean | null;
   slNote: string | null;

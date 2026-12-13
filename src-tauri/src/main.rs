@@ -227,6 +227,12 @@ async fn set_mark(state: State<'_, AppState>, services: Vec<String>, mark: Optio
 }
 
 #[tauri::command]
+async fn set_alias_mark(state: State<'_, AppState>, aliases: Vec<String>, mark: Option<String>) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || db::set_alias_mark(&db::connect(&path)?, &aliases, mark.as_deref())).await
+}
+
+#[tauri::command]
 async fn rename_service(state: State<'_, AppState>, service: String, name: String) -> CmdResult<()> {
     let path = state.db_path.clone();
     run(move || db::rename_service(&db::connect(&path)?, &service, &name)).await
@@ -635,6 +641,7 @@ fn main() {
             list_aliases,
             alias_detail,
             set_mark,
+            set_alias_mark,
             rename_service,
             merge_services,
             separate_service,

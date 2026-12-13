@@ -96,6 +96,8 @@ pub struct ServiceDetail {
 #[serde(rename_all = "camelCase")]
 pub struct AliasSummary {
     pub alias: String,
+    /// "done" or nothing.
+    pub mark: Option<String>,
     pub messages: i64,
     pub services: i64,
     pub last_date: i64,
@@ -107,6 +109,7 @@ pub struct AliasSummary {
 #[serde(rename_all = "camelCase")]
 pub struct AliasDetail {
     pub alias: String,
+    pub mark: Option<String>,
     pub messages: i64,
     pub sl_enabled: Option<bool>,
     pub sl_note: Option<String>,

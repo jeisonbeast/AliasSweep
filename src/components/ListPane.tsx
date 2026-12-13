@@ -6,7 +6,7 @@ import { SearchIcon } from "./Icons";
 
 export type View = "services" | "aliases";
 type ServiceFilter = "review" | "multi" | "unsub" | "still" | "keep" | "done" | "all";
-type AliasFilter = "all" | "multi" | "off";
+type AliasFilter = "review" | "multi" | "off" | "done" | "all";
 type ServiceSort = "mail" | "aliases" | "recent" | "name";
 type AliasSort = "services" | "mail" | "recent" | "name";
 
@@ -32,6 +32,8 @@ interface Props {
   onDescribeChecked: () => void;
   onMarkChecked: (mark: Mark) => void;
   onMergeChecked: () => void;
+  /** Reports the keys currently listed, in the order shown. */
+  onVisible: (keys: string[]) => void;
 }
 
 const PAGE = 150;
@@ -41,12 +43,12 @@ const SERVICE_FILTERS: [ServiceFilter, string][] = [
   ["still", "Still mailing"], ["keep", "Kept"], ["done", "Done"], ["all", "Everything"],
 ];
 const ALIAS_FILTERS: [AliasFilter, string][] = [
-  ["all", "All aliases"], ["multi", "Several services"], ["off", "Switched off"],
+  ["review", "To review"], ["multi", "Several services"], ["off", "Switched off"], ["done", "Done"], ["all", "Everything"],
 ];
 
 export function ListPane(p: Props) {
   const [sFilter, setSFilter] = useState<ServiceFilter>("review");
-  const [aFilter, setAFilter] = useState<AliasFilter>("all");
+  const [aFilter, setAFilter] = useState<AliasFilter>("review");
   const [sSort, setSSort] = useState<ServiceSort>("mail");
   const [aSort, setASort] = useState<AliasSort>("services");
   const [shown, setShown] = useState(PAGE);
@@ -86,9 +88,11 @@ export function ListPane(p: Props) {
 
   const aliasRows = useMemo(() => {
     const keep: Record<AliasFilter, (a: AliasSummary) => boolean> = {
-      all: () => true,
-      multi: (a) => a.services > 1,
+      review: (a) => !a.mark,
+      multi: (a) => a.services > 1 && !a.mark,
       off: (a) => a.slEnabled === false,
+      done: (a) => a.mark === "done",
+      all: () => true,
     };
     const by: Record<AliasSort, (a: AliasSummary, b: AliasSummary) => number> = {
       services: (a, b) => b.services - a.services || b.messages - a.messages,
@@ -102,6 +106,9 @@ export function ListPane(p: Props) {
   useEffect(() => setShown(PAGE), [p.view, sFilter, aFilter, sSort, aSort, p.search]);
 
   const keys = isServices ? serviceRows.map((r) => r.domain) : aliasRows.map((r) => r.alias);
+  // Tell the app what is listed, in order, so "done" can move on to the next one.
+  const keyList = keys.join("\n");
+  useEffect(() => p.onVisible(keys), [keyList]);
   const total = keys.length;
   const allChecked = total > 0 && keys.every((k) => p.checked.has(k));
   const peak = Math.max(1, ...(isServices ? serviceRows : aliasRows).map((r) => r.messages));
@@ -210,6 +217,7 @@ export function ListPane(p: Props) {
                     {a.slNote && <span className="row-note">{a.slNote}</span>}
                     {a.services > 1 && <span className="tag tag-alias">{a.services} services</span>}
                     {a.slEnabled === false && <span className="tag tag-off">Alias off</span>}
+                    {a.mark === "done" && <span className="tag tag-done">Done</span>}
                     {a.services === 1 ? "1 service, last " : "last "}{day(a.lastDate, true)}
                   </span>
                 </span>
@@ -231,6 +239,10 @@ export function ListPane(p: Props) {
               ? `Nothing matches "${p.search}".`
               : isServices && sFilter === "review" && p.services.length
                 ? "Nothing left to review. Every service is marked kept or done."
+              : !isServices && aFilter === "review" && p.aliases.length
+                ? "Nothing left to review. Every alias is marked done."
+              : !isServices && aFilter !== "all" && aFilter !== "review"
+                ? "No aliases match this filter."
                 : isServices && sFilter !== "all" && sFilter !== "review"
                   ? "No services match this filter."
                   : "Nothing here yet. Check for new mail to fill this list."}
@@ -257,6 +269,7 @@ export function ListPane(p: Props) {
                 title="Write a description on these aliases at your alias service">Describe</button>
             )}
             <button className="btn btn-small btn-danger" onClick={p.onDeleteChecked}>Move to Trash</button>
+            {!isServices && <button className="btn btn-small" onClick={() => p.onMarkChecked("done")}>Done</button>}
             {isServices && (
               <>
                 <button className="btn btn-small" onClick={() => p.onMarkChecked("keep")}>Keep</button>

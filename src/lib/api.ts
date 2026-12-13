@@ -36,6 +36,7 @@ export const api = {
   aliasDetail: (accountId: number | null, alias: string) =>
     call<AliasDetail>("alias_detail", { accountId, alias }),
   setMark: (services: string[], mark: Mark) => call<void>("set_mark", { services, mark }),
+  setAliasMark: (aliases: string[], mark: "done" | null) => call<void>("set_alias_mark", { aliases, mark }),
   renameService: (service: string, name: string) => call<void>("rename_service", { service, name }),
   mergeServices: (sources: string[], target: string, name: string | null) =>
     call<void>("merge_services", { sources, target, name }),
