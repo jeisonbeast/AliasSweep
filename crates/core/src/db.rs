@@ -1,6 +1,7 @@
 use crate::model::*;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 const SCHEMA: &str = r#"
@@ -38,6 +39,7 @@ CREATE TABLE IF NOT EXISTS messages (
   from_name TEXT NOT NULL,
   from_addr TEXT NOT NULL,
   sender_domain TEXT NOT NULL,
+  service TEXT NOT NULL DEFAULT '',
   alias TEXT NOT NULL,
   via_sl INTEGER NOT NULL DEFAULT 0,
   unsub_http TEXT,
@@ -71,7 +73,43 @@ CREATE TABLE IF NOT EXISTS sl_aliases (
   PRIMARY KEY(instance_id, email)
 );
 CREATE INDEX IF NOT EXISTS idx_sl_email ON sl_aliases(email);
+-- A sender domain (or split sender address) folded into another service.
+CREATE TABLE IF NOT EXISTS service_map (
+  source TEXT PRIMARY KEY,
+  service TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS service_names (
+  service TEXT PRIMARY KEY,
+  name TEXT NOT NULL
+);
+-- 'keep' or 'done'.
+CREATE TABLE IF NOT EXISTS service_marks (
+  service TEXT PRIMARY KEY,
+  mark TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+-- Shared sending domains where every sender address is its own service.
+CREATE TABLE IF NOT EXISTS split_domains (
+  domain TEXT PRIMARY KEY
+);
+-- Senders blocked on one alias through SimpleLogin.
+CREATE TABLE IF NOT EXISTS sl_blocks (
+  service TEXT NOT NULL,
+  alias TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY(service, alias)
+);
 "#;
+
+/// Mail that shows up this long after an unsubscribe counts as "still mailing".
+/// The gap allows for messages that were already on their way.
+pub const UNSUBSCRIBE_GRACE_SECS: i64 = 3 * 86400;
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    Ok(conn
+        .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?
+        .exists(params![table, column])?)
+}
 
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -80,12 +118,17 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.busy_timeout(std::time::Duration::from_secs(15))?;
     conn.execute_batch(SCHEMA)?;
     // Added after 0.1.0: when each SimpleLogin alias was last seen in a refresh.
-    let has_seen_at = conn
-        .prepare("SELECT 1 FROM pragma_table_info('sl_aliases') WHERE name='seen_at'")?
-        .exists([])?;
-    if !has_seen_at {
+    if !has_column(&conn, "sl_aliases", "seen_at")? {
         conn.execute_batch("ALTER TABLE sl_aliases ADD COLUMN seen_at INTEGER NOT NULL DEFAULT 0")?;
     }
+    // Added in 0.3.0: the service a message belongs to, separate from its sender domain.
+    if !has_column(&conn, "messages", "service")? {
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN service TEXT NOT NULL DEFAULT ''")?;
+    }
+    conn.execute_batch(
+        "UPDATE messages SET service=sender_domain WHERE service=''; \
+         CREATE INDEX IF NOT EXISTS idx_messages_service ON messages(service, alias);",
+    )?;
     Ok(conn)
 }
 
@@ -189,115 +232,331 @@ pub fn set_folder_enabled(conn: &Connection, folder_id: i64, enabled: bool) -> R
     Ok(())
 }
 
-// ---------- browsing ----------
+// ---------- services: naming, merging, splitting, marks ----------
 
-/// "netflix.com" -> "Netflix", "mail.co.uk" -> "Mail".
-pub fn service_name(domain: &str) -> String {
-    let label = domain.split('.').next().unwrap_or(domain);
+/// "netflix.com" -> "Netflix". A split sender address is shown as it is.
+pub fn service_name(key: &str) -> String {
+    if key.contains('@') {
+        return key.to_string();
+    }
+    let label = key.split('.').next().unwrap_or(key);
     let mut c = label.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => domain.to_string(),
+        None => key.to_string(),
     }
 }
 
+/// Works out which service a message belongs to, honouring merges and splits.
+pub struct ServiceResolver {
+    map: HashMap<String, String>,
+    split: HashSet<String>,
+}
+
+impl ServiceResolver {
+    pub fn load(conn: &Connection) -> Result<Self> {
+        let mut st = conn.prepare("SELECT source, service FROM service_map")?;
+        let map = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = conn.prepare("SELECT domain FROM split_domains")?;
+        let split = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(Self { map, split })
+    }
+
+    pub fn resolve(&self, sender_domain: &str, from_addr: &str) -> String {
+        let base = if self.split.contains(sender_domain) && from_addr.contains('@') { from_addr } else { sender_domain };
+        self.map.get(base).cloned().unwrap_or_else(|| base.to_string())
+    }
+}
+
+/// Re-files every message after a merge, separation or split changed the rules.
+fn reassign(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "UPDATE messages SET service = COALESCE( \
+           (SELECT service FROM service_map WHERE source = \
+              CASE WHEN sender_domain IN (SELECT domain FROM split_domains) AND instr(from_addr,'@')>0 THEN from_addr ELSE sender_domain END), \
+           CASE WHEN sender_domain IN (SELECT domain FROM split_domains) AND instr(from_addr,'@')>0 THEN from_addr ELSE sender_domain END);",
+    )?;
+    Ok(())
+}
+
+pub fn rename_service(conn: &Connection, service: &str, name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        conn.execute("DELETE FROM service_names WHERE service=?", [service])?;
+    } else {
+        conn.execute("INSERT OR REPLACE INTO service_names (service, name) VALUES (?,?)", params![service, name])?;
+    }
+    Ok(())
+}
+
+/// Folds `sources` into `target` so they show as one service. Unsubscribe
+/// history and sender blocks move with them.
+pub fn merge_services(conn: &mut Connection, sources: &[String], target: &str, name: Option<&str>) -> Result<()> {
+    let tx = conn.transaction()?;
+    for s in sources.iter().filter(|s| s.as_str() != target) {
+        tx.execute("UPDATE service_map SET service=?1 WHERE service=?2", params![target, s])?;
+        tx.execute("INSERT OR REPLACE INTO service_map (source, service) VALUES (?1, ?2)", params![s, target])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO unsubscribes (domain, alias, status, detail, at) \
+             SELECT ?1, alias, status, detail, at FROM unsubscribes WHERE domain=?2",
+            params![target, s],
+        )?;
+        tx.execute("DELETE FROM unsubscribes WHERE domain=?", [s])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO sl_blocks (service, alias, at) SELECT ?1, alias, at FROM sl_blocks WHERE service=?2",
+            params![target, s],
+        )?;
+        tx.execute("DELETE FROM sl_blocks WHERE service=?", [s])?;
+        tx.execute("DELETE FROM service_marks WHERE service=?", [s])?;
+        tx.execute("DELETE FROM service_names WHERE service=?", [s])?;
+    }
+    // A target that was itself merged elsewhere stands on its own again.
+    tx.execute("DELETE FROM service_map WHERE source=?", [target])?;
+    if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+        tx.execute("INSERT OR REPLACE INTO service_names (service, name) VALUES (?,?)", params![target, n])?;
+    }
+    reassign(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Undoes one merge: `source` becomes its own service again.
+pub fn separate_service(conn: &Connection, source: &str) -> Result<()> {
+    conn.execute("DELETE FROM service_map WHERE source=?", [source])?;
+    reassign(conn)
+}
+
+/// For a domain many brands send from: treat each sender address as its own
+/// service (`on`), or put the domain back together.
+pub fn split_domain(conn: &mut Connection, domain: &str, on: bool) -> Result<()> {
+    let tx = conn.transaction()?;
+    if on {
+        tx.execute("INSERT OR IGNORE INTO split_domains (domain) VALUES (?)", [domain])?;
+        // Name each new service after what the sender calls itself.
+        tx.execute(
+            "INSERT OR IGNORE INTO service_names (service, name) \
+             SELECT from_addr, from_name FROM ( \
+               SELECT from_addr, from_name, MAX(c) FROM ( \
+                 SELECT from_addr, from_name, COUNT(*) c FROM messages \
+                 WHERE sender_domain=?1 AND from_name<>'' AND instr(from_addr,'@')>0 \
+                 GROUP BY from_addr, from_name) \
+               GROUP BY from_addr)",
+            [domain],
+        )?;
+    } else {
+        tx.execute("DELETE FROM split_domains WHERE domain=?", [domain])?;
+        for table in ["service_names", "service_marks"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE service LIKE '%@' || ?1 OR service LIKE '%@%.' || ?1"),
+                [domain],
+            )?;
+        }
+    }
+    reassign(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Marks services "keep" or "done"; `None` clears the mark.
+pub fn set_mark(conn: &Connection, services: &[String], mark: Option<&str>) -> Result<()> {
+    for s in services {
+        match mark {
+            Some(m) if m == "keep" || m == "done" => {
+                conn.execute(
+                    "INSERT OR REPLACE INTO service_marks (service, mark, at) VALUES (?,?,?)",
+                    params![s, m, crate::now()],
+                )?;
+            }
+            _ => {
+                conn.execute("DELETE FROM service_marks WHERE service=?", [s])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------- browsing ----------
+
 pub fn stats(conn: &Connection, account_id: Option<i64>) -> Result<Stats> {
     Ok(conn.query_row(
-        "SELECT COUNT(DISTINCT dedup_key), COUNT(DISTINCT sender_domain), COUNT(DISTINCT alias) \
+        "SELECT COUNT(DISTINCT dedup_key), COUNT(DISTINCT service), COUNT(DISTINCT alias) \
          FROM messages WHERE (?1 IS NULL OR account_id=?1)",
         [account_id],
         |r| Ok(Stats { messages: r.get(0)?, services: r.get(1)?, aliases: r.get(2)? }),
     )?)
 }
 
-pub fn list_services(
-    conn: &Connection,
-    account_id: Option<i64>,
-    search: &str,
-) -> Result<Vec<ServiceSummary>> {
-    let like = format!("%{}%", search.trim().to_lowercase().replace('%', ""));
+fn like(search: &str) -> String {
+    format!("%{}%", search.trim().to_lowercase().replace('%', ""))
+}
+
+pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -> Result<Vec<ServiceSummary>> {
     let mut st = conn.prepare(
-        "SELECT m.sender_domain, COUNT(DISTINCT m.dedup_key), COUNT(DISTINCT m.alias), MAX(m.date), \
+        "SELECT m.service, COUNT(DISTINCT m.dedup_key), COUNT(DISTINCT m.alias), MAX(m.date), \
            MAX(m.unsub_http IS NOT NULL OR m.unsub_mailto IS NOT NULL), \
-           (SELECT COUNT(*) FROM unsubscribes u WHERE u.domain=m.sender_domain AND u.status IN ('done','sent')) \
+           (SELECT COUNT(*) FROM unsubscribes u WHERE u.domain=m.service AND u.status IN ('done','sent')), \
+           (SELECT n.name FROM service_names n WHERE n.service=m.service), \
+           (SELECT k.mark FROM service_marks k WHERE k.service=m.service), \
+           (SELECT COUNT(*) FROM unsubscribes u JOIN messages x ON x.service=u.domain AND x.alias=u.alias \
+              WHERE u.domain=m.service AND u.status IN ('done','sent') AND x.date > u.at + ?3) \
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
-           AND (?2='%%' OR m.sender_domain LIKE ?2 OR m.alias LIKE ?2 OR lower(m.from_name) LIKE ?2) \
-         GROUP BY m.sender_domain ORDER BY 2 DESC, 1",
+           AND (?2='%%' OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 OR m.alias LIKE ?2 OR lower(m.from_name) LIKE ?2 \
+                OR EXISTS (SELECT 1 FROM service_names n WHERE n.service=m.service AND lower(n.name) LIKE ?2)) \
+         GROUP BY m.service ORDER BY 2 DESC, 1",
     )?;
     let rows = st
-        .query_map(params![account_id, like], |r| {
+        .query_map(params![account_id, like(search), UNSUBSCRIBE_GRACE_SECS], |r| {
             let domain: String = r.get(0)?;
+            let custom: Option<String> = r.get(6)?;
             Ok(ServiceSummary {
-                name: service_name(&domain),
+                name: custom.unwrap_or_else(|| service_name(&domain)),
                 domain,
                 messages: r.get(1)?,
                 aliases: r.get(2)?,
                 last_date: r.get(3)?,
                 can_unsubscribe: r.get(4)?,
                 unsubscribed_aliases: r.get(5)?,
+                mark: r.get(7)?,
+                mail_after_unsubscribe: r.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
-pub fn service_detail(conn: &Connection, account_id: Option<i64>, domain: &str) -> Result<ServiceDetail> {
+/// Every (service, alias) pair matching the filters, busiest first.
+fn pairs(conn: &Connection, account_id: Option<i64>, service: Option<&str>, alias: Option<&str>) -> Result<Vec<Pair>> {
     let mut st = conn.prepare(
-        "SELECT m.alias, COUNT(DISTINCT m.dedup_key), MAX(m.date), MAX(m.via_sl), \
-           MAX(m.unsub_http IS NOT NULL OR m.unsub_mailto IS NOT NULL), \
-           u.at, u.status, \
+        "SELECT m.service, (SELECT n.name FROM service_names n WHERE n.service=m.service), m.alias, \
+           COUNT(DISTINCT m.dedup_key), MAX(m.date), MAX(m.via_sl), \
+           MAX(m.unsub_http IS NOT NULL OR m.unsub_mailto IS NOT NULL), u.at, u.status, \
+           (SELECT COUNT(DISTINCT x.dedup_key) FROM messages x WHERE x.service=m.service AND x.alias=m.alias \
+              AND u.status IN ('done','sent') AND x.date > u.at + ?4), \
+           EXISTS (SELECT 1 FROM sl_blocks b WHERE b.service=m.service AND b.alias=m.alias), \
            (SELECT s.enabled FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
            (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1) \
-         FROM messages m LEFT JOIN unsubscribes u ON u.domain=m.sender_domain AND u.alias=m.alias \
-         WHERE m.sender_domain=?2 AND (?1 IS NULL OR m.account_id=?1) \
-         GROUP BY m.alias ORDER BY 2 DESC, 1",
+         FROM messages m LEFT JOIN unsubscribes u ON u.domain=m.service AND u.alias=m.alias \
+         WHERE (?1 IS NULL OR m.account_id=?1) AND (?2 IS NULL OR m.service=?2) AND (?3 IS NULL OR m.alias=?3) \
+         GROUP BY m.service, m.alias ORDER BY 4 DESC, 1, 3",
     )?;
-    let aliases = st
-        .query_map(params![account_id, domain], |r| {
-            Ok(AliasSummary {
-                alias: r.get(0)?,
-                messages: r.get(1)?,
-                last_date: r.get(2)?,
-                via_simplelogin: r.get(3)?,
-                can_unsubscribe: r.get(4)?,
-                unsubscribed_at: r.get(5)?,
-                unsubscribe_status: r.get(6)?,
-                sl_enabled: r.get(7)?,
-                sl_note: r.get(8)?,
+    let rows = st
+        .query_map(params![account_id, service, alias, UNSUBSCRIBE_GRACE_SECS], |r| {
+            let domain: String = r.get(0)?;
+            let custom: Option<String> = r.get(1)?;
+            Ok(Pair {
+                name: custom.unwrap_or_else(|| service_name(&domain)),
+                domain,
+                alias: r.get(2)?,
+                messages: r.get(3)?,
+                last_date: r.get(4)?,
+                via_simplelogin: r.get(5)?,
+                can_unsubscribe: r.get(6)?,
+                unsubscribed_at: r.get(7)?,
+                unsubscribe_status: r.get(8)?,
+                mail_after_unsubscribe: r.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                sender_blocked: r.get(10)?,
+                sl_enabled: r.get(11)?,
+                sl_note: r.get(12)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn service_detail(conn: &Connection, account_id: Option<i64>, service: &str) -> Result<ServiceDetail> {
+    let aliases = pairs(conn, account_id, Some(service), None)?;
     let mut st = conn.prepare(
-        "SELECT from_addr FROM messages WHERE sender_domain=?2 AND (?1 IS NULL OR account_id=?1) \
+        "SELECT from_addr FROM messages WHERE service=?2 AND (?1 IS NULL OR account_id=?1) \
          GROUP BY from_addr ORDER BY COUNT(*) DESC LIMIT 6",
     )?;
     let senders = st
-        .query_map(params![account_id, domain], |r| r.get::<_, String>(0))?
+        .query_map(params![account_id, service], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut st = conn.prepare("SELECT source FROM service_map WHERE service=? ORDER BY source")?;
+    let merged = st.query_map([service], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let messages = conn.query_row(
-        "SELECT COUNT(DISTINCT dedup_key) FROM messages WHERE sender_domain=?2 AND (?1 IS NULL OR account_id=?1)",
-        params![account_id, domain],
+        "SELECT COUNT(DISTINCT dedup_key) FROM messages WHERE service=?2 AND (?1 IS NULL OR account_id=?1)",
+        params![account_id, service],
         |r| r.get(0),
     )?;
-    Ok(ServiceDetail { domain: domain.to_string(), name: service_name(domain), messages, senders, aliases })
+    let custom: Option<String> =
+        conn.query_row("SELECT name FROM service_names WHERE service=?", [service], |r| r.get(0)).optional()?;
+    let mark: Option<String> =
+        conn.query_row("SELECT mark FROM service_marks WHERE service=?", [service], |r| r.get(0)).optional()?;
+    Ok(ServiceDetail {
+        domain: service.to_string(),
+        custom_name: custom.is_some(),
+        name: custom.unwrap_or_else(|| service_name(service)),
+        messages,
+        mark,
+        senders,
+        merged,
+        is_split: service.contains('@'),
+        aliases,
+    })
+}
+
+pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) -> Result<Vec<AliasSummary>> {
+    let mut st = conn.prepare(
+        "SELECT m.alias, COUNT(DISTINCT m.dedup_key), COUNT(DISTINCT m.service), MAX(m.date), \
+           (SELECT s.enabled FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
+           (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1) \
+         FROM messages m \
+         WHERE (?1 IS NULL OR m.account_id=?1) \
+           AND (?2='%%' OR m.alias LIKE ?2 OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 \
+                OR EXISTS (SELECT 1 FROM service_names n WHERE n.service=m.service AND lower(n.name) LIKE ?2)) \
+         GROUP BY m.alias ORDER BY 3 DESC, 2 DESC, 1",
+    )?;
+    let rows = st
+        .query_map(params![account_id, like(search)], |r| {
+            Ok(AliasSummary {
+                alias: r.get(0)?,
+                messages: r.get(1)?,
+                services: r.get(2)?,
+                last_date: r.get(3)?,
+                sl_enabled: r.get(4)?,
+                sl_note: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn alias_detail(conn: &Connection, account_id: Option<i64>, alias: &str) -> Result<AliasDetail> {
+    let services = pairs(conn, account_id, None, Some(alias))?;
+    let messages = conn.query_row(
+        "SELECT COUNT(DISTINCT dedup_key) FROM messages WHERE alias=?2 AND (?1 IS NULL OR account_id=?1)",
+        params![account_id, alias],
+        |r| r.get(0),
+    )?;
+    let sl: Option<(bool, Option<String>)> = conn
+        .query_row("SELECT enabled, note FROM sl_aliases WHERE email=? LIMIT 1", [alias], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(AliasDetail {
+        alias: alias.to_string(),
+        messages,
+        sl_enabled: sl.as_ref().map(|s| s.0),
+        sl_note: sl.and_then(|s| s.1),
+        services,
+    })
 }
 
 pub fn list_messages(
     conn: &Connection,
     account_id: Option<i64>,
-    domain: &str,
+    service: Option<&str>,
     alias: Option<&str>,
     limit: i64,
 ) -> Result<Vec<MessageRow>> {
     let mut st = conn.prepare(
         "SELECT m.id, m.subject, m.from_name, m.from_addr, m.alias, m.date, f.name, m.seen \
          FROM messages m JOIN folders f ON f.id=m.folder_id \
-         WHERE m.sender_domain=?2 AND (?3 IS NULL OR m.alias=?3) AND (?1 IS NULL OR m.account_id=?1) \
+         WHERE (?2 IS NULL OR m.service=?2) AND (?3 IS NULL OR m.alias=?3) AND (?1 IS NULL OR m.account_id=?1) \
          GROUP BY m.dedup_key ORDER BY m.date DESC LIMIT ?4",
     )?;
     let rows = st
-        .query_map(params![account_id, domain, alias, limit], |r| {
+        .query_map(params![account_id, service, alias, limit], |r| {
             Ok(MessageRow {
                 id: r.get(0)?,
                 subject: r.get(1)?,

@@ -1,0 +1,264 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AliasSummary, Mark, ServiceSummary, Stats } from "../lib/types";
+import { day, n, plural, splitAddress } from "../lib/format";
+import { Monogram } from "./Monogram";
+import { SearchIcon } from "./Icons";
+
+export type View = "services" | "aliases";
+type ServiceFilter = "review" | "multi" | "unsub" | "still" | "keep" | "done" | "all";
+type AliasFilter = "all" | "multi" | "off";
+type ServiceSort = "mail" | "aliases" | "recent" | "name";
+type AliasSort = "services" | "mail" | "recent" | "name";
+
+interface Props {
+  view: View;
+  onView: (v: View) => void;
+  services: ServiceSummary[];
+  aliases: AliasSummary[];
+  stats: Stats | null;
+  search: string;
+  selected: string | null;
+  checked: Set<string>;
+  onSearch: (s: string) => void;
+  onSelect: (key: string) => void;
+  onCheck: (keys: string[], on: boolean) => void;
+  onUnsubscribeChecked: () => void;
+  onDeleteChecked: () => void;
+  onMarkChecked: (mark: Mark) => void;
+  onMergeChecked: () => void;
+}
+
+const PAGE = 150;
+
+const SERVICE_FILTERS: [ServiceFilter, string][] = [
+  ["review", "To review"], ["multi", "Several aliases"], ["unsub", "Can unsubscribe"],
+  ["still", "Still mailing"], ["keep", "Kept"], ["done", "Done"], ["all", "Everything"],
+];
+const ALIAS_FILTERS: [AliasFilter, string][] = [
+  ["all", "All aliases"], ["multi", "Several services"], ["off", "Switched off"],
+];
+
+export function ListPane(p: Props) {
+  const [sFilter, setSFilter] = useState<ServiceFilter>("review");
+  const [aFilter, setAFilter] = useState<AliasFilter>("all");
+  const [sSort, setSSort] = useState<ServiceSort>("mail");
+  const [aSort, setASort] = useState<AliasSort>("services");
+  const [shown, setShown] = useState(PAGE);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const isServices = p.view === "services";
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const serviceRows = useMemo(() => {
+    const keep: Record<ServiceFilter, (s: ServiceSummary) => boolean> = {
+      review: (s) => !s.mark,
+      multi: (s) => s.aliases > 1 && !s.mark,
+      unsub: (s) => s.canUnsubscribe && s.unsubscribedAliases < s.aliases && !s.mark,
+      still: (s) => s.mailAfterUnsubscribe > 0,
+      keep: (s) => s.mark === "keep",
+      done: (s) => s.mark === "done",
+      all: () => true,
+    };
+    const by: Record<ServiceSort, (a: ServiceSummary, b: ServiceSummary) => number> = {
+      mail: (a, b) => b.messages - a.messages,
+      aliases: (a, b) => b.aliases - a.aliases || b.messages - a.messages,
+      recent: (a, b) => b.lastDate - a.lastDate,
+      name: (a, b) => a.name.localeCompare(b.name),
+    };
+    return p.services.filter(keep[sFilter]).sort(by[sSort]);
+  }, [p.services, sFilter, sSort]);
+
+  const aliasRows = useMemo(() => {
+    const keep: Record<AliasFilter, (a: AliasSummary) => boolean> = {
+      all: () => true,
+      multi: (a) => a.services > 1,
+      off: (a) => a.slEnabled === false,
+    };
+    const by: Record<AliasSort, (a: AliasSummary, b: AliasSummary) => number> = {
+      services: (a, b) => b.services - a.services || b.messages - a.messages,
+      mail: (a, b) => b.messages - a.messages,
+      recent: (a, b) => b.lastDate - a.lastDate,
+      name: (a, b) => a.alias.localeCompare(b.alias),
+    };
+    return p.aliases.filter(keep[aFilter]).sort(by[aSort]);
+  }, [p.aliases, aFilter, aSort]);
+
+  useEffect(() => setShown(PAGE), [p.view, sFilter, aFilter, sSort, aSort, p.search]);
+
+  const keys = isServices ? serviceRows.map((r) => r.domain) : aliasRows.map((r) => r.alias);
+  const total = keys.length;
+  const allChecked = total > 0 && keys.every((k) => p.checked.has(k));
+  const peak = Math.max(1, ...(isServices ? serviceRows : aliasRows).map((r) => r.messages));
+  const still = p.services.filter((s) => s.mailAfterUnsubscribe > 0).length;
+  const unit = isServices ? "service" : "alias";
+
+  return (
+    <section className="list-pane" aria-label={isServices ? "Services" : "Aliases"}>
+      <header className="list-head">
+        <label className="search">
+          <SearchIcon />
+          <input ref={searchRef} type="search" value={p.search} placeholder="Search services or aliases"
+            onChange={(e) => p.onSearch(e.target.value)} aria-label="Search services or aliases" />
+        </label>
+        <div className="list-tools">
+          <div className="segmented" role="group" aria-label="Group by">
+            <button className={isServices ? "is-on" : ""} onClick={() => p.onView("services")}>Services</button>
+            <button className={!isServices ? "is-on" : ""} onClick={() => p.onView("aliases")}>Aliases</button>
+          </div>
+          {isServices ? (
+            <>
+              <select className="select" value={sFilter} onChange={(e) => setSFilter(e.target.value as ServiceFilter)} aria-label="Show">
+                {SERVICE_FILTERS.map(([v, l]) => (
+                  <option key={v} value={v}>{v === "still" && still ? `${l} (${still})` : l}</option>
+                ))}
+              </select>
+              <select className="select" value={sSort} onChange={(e) => setSSort(e.target.value as ServiceSort)} aria-label="Sort by">
+                <option value="mail">Most mail</option>
+                <option value="aliases">Most aliases</option>
+                <option value="recent">Most recent</option>
+                <option value="name">Name</option>
+              </select>
+            </>
+          ) : (
+            <>
+              <select className="select" value={aFilter} onChange={(e) => setAFilter(e.target.value as AliasFilter)} aria-label="Show">
+                {ALIAS_FILTERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+              <select className="select" value={aSort} onChange={(e) => setASort(e.target.value as AliasSort)} aria-label="Sort by">
+                <option value="services">Most services</option>
+                <option value="mail">Most mail</option>
+                <option value="recent">Most recent</option>
+                <option value="name">Name</option>
+              </select>
+            </>
+          )}
+        </div>
+      </header>
+
+      <div className="list-summary">
+        <label className="check" title="Select all shown">
+          <input type="checkbox" checked={allChecked} disabled={!total}
+            onChange={(e) => p.onCheck(keys, e.target.checked)} aria-label="Select all shown" />
+        </label>
+        {p.stats && (
+          <span>
+            {plural(p.stats.messages, "email")} from {plural(p.stats.services, "service")}, sent
+            to {plural(p.stats.aliases, "address", "addresses")}
+          </span>
+        )}
+      </div>
+
+      <ul className="rows">
+        {isServices && serviceRows.slice(0, shown).map((s) => {
+          const done = s.unsubscribedAliases >= s.aliases && s.aliases > 0;
+          return (
+            <li key={s.domain} className={`row ${p.selected === s.domain ? "is-selected" : ""}`}>
+              <label className="check">
+                <input type="checkbox" checked={p.checked.has(s.domain)}
+                  onChange={(e) => p.onCheck([s.domain], e.target.checked)} aria-label={`Select ${s.name}`} />
+              </label>
+              <button className="row-main" onClick={() => p.onSelect(s.domain)}>
+                <Monogram name={s.name} domain={s.domain} />
+                <span className="row-text">
+                  <span className="row-name">
+                    <span className="row-title">{s.name}</span>
+                    {s.aliases > 1 && <span className="tag tag-alias">{s.aliases} aliases</span>}
+                    {s.mailAfterUnsubscribe > 0
+                      ? <span className="tag tag-warn">Still mailing</span>
+                      : done && <span className="tag tag-done">Unsubscribed</span>}
+                    {s.mark === "keep" && <span className="tag tag-done">Kept</span>}
+                    {s.mark === "done" && <span className="tag tag-done">Done</span>}
+                  </span>
+                  <span className="row-sub">{s.domain}, last {day(s.lastDate, true)}</span>
+                </span>
+                <Count value={s.messages} peak={peak} />
+              </button>
+            </li>
+          );
+        })}
+        {!isServices && aliasRows.slice(0, shown).map((a) => {
+          const [local, host] = splitAddress(a.alias);
+          return (
+            <li key={a.alias} className={`row ${p.selected === a.alias ? "is-selected" : ""}`}>
+              <label className="check">
+                <input type="checkbox" checked={p.checked.has(a.alias)}
+                  onChange={(e) => p.onCheck([a.alias], e.target.checked)} aria-label={`Select ${a.alias}`} />
+              </label>
+              <button className="row-main" onClick={() => p.onSelect(a.alias)}>
+                <span className="mono mono-alias" aria-hidden="true">@</span>
+                <span className="row-text">
+                  <span className="row-name">
+                    <span className="row-title row-addr"><strong>{local}</strong>{host}</span>
+                  </span>
+                  <span className="row-sub">
+                    {a.services > 1 && <span className="tag tag-alias">{a.services} services</span>}
+                    {a.slEnabled === false && <span className="tag tag-off">Alias off</span>}
+                    {a.services === 1 ? "1 service, last " : "last "}{day(a.lastDate, true)}
+                  </span>
+                </span>
+                <Count value={a.messages} peak={peak} />
+              </button>
+            </li>
+          );
+        })}
+        {total > shown && (
+          <li className="more">
+            <button className="btn btn-quiet" onClick={() => setShown(shown + PAGE)}>
+              Show {n(Math.min(PAGE, total - shown))} more
+            </button>
+          </li>
+        )}
+        {!total && (
+          <li className="empty-rows">
+            {p.search
+              ? `Nothing matches "${p.search}".`
+              : isServices && sFilter === "review" && p.services.length
+                ? "Nothing left to review. Every service is marked kept or done."
+                : isServices && sFilter !== "all" && sFilter !== "review"
+                  ? "No services match this filter."
+                  : "Nothing here yet. Check for new mail to fill this list."}
+          </li>
+        )}
+      </ul>
+
+      {p.checked.size > 0 && (
+        <div className="bulk" role="region" aria-label="Selection">
+          <div className="bulk-top">
+            <span className="bulk-count">{plural(p.checked.size, unit, isServices ? "services" : "aliases")} selected</span>
+            <button className="btn btn-quiet btn-small" onClick={() => p.onCheck([...p.checked], false)}>Clear</button>
+          </div>
+          <div className="bulk-actions">
+            <button className="btn btn-small" onClick={p.onUnsubscribeChecked}>Unsubscribe</button>
+            <button className="btn btn-small btn-danger" onClick={p.onDeleteChecked}>Move to Trash</button>
+            {isServices && (
+              <>
+                <button className="btn btn-small" onClick={() => p.onMarkChecked("keep")}>Keep</button>
+                <button className="btn btn-small" onClick={() => p.onMarkChecked("done")}>Done</button>
+                {p.checked.size > 1 && <button className="btn btn-small" onClick={p.onMergeChecked}>Merge</button>}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Count({ value, peak }: { value: number; peak: number }) {
+  return (
+    <span className="row-count">
+      {n(value)}
+      <span className="bar"><span style={{ width: `${Math.max(3, (value / peak) * 100)}%` }} /></span>
+    </span>
+  );
+}

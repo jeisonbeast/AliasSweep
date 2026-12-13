@@ -308,12 +308,13 @@ export function ConfirmDelete({ label, emails, onClose, onConfirm }: { label: st
 export function ConfirmUnsubscribe({ label, aliases, onClose, onConfirm }: {
   label: string; aliases: number; onClose: () => void; onConfirm: (alsoDelete: boolean) => void;
 }) {
+  // `aliases` counts the service-and-alias pairs that will each get their own request.
   const [alsoDelete, setAlsoDelete] = useState(false);
   return (
     <Modal title={`Unsubscribe from ${label}?`} onClose={onClose}>
       <div className="modal-body">
         <p>
-          {aliases > 1 ? `Each of the ${n(aliases)} aliases is unsubscribed separately. ` : ""}
+          {aliases > 1 ? `That is ${n(aliases)} separate unsubscribe requests, one for each alias a service writes to. ` : ""}
           AliasSweep uses the sender's own unsubscribe option: one click where they offer it, otherwise an
           unsubscribe email from your mailbox, otherwise a link for you to open.
         </p>
@@ -363,6 +364,70 @@ export function ResultsDialog({ results, onClose }: { results: UnsubscribeResult
       <footer className="modal-foot">
         <button className="btn btn-primary" onClick={onClose}>Done</button>
       </footer>
+    </Modal>
+  );
+}
+
+// ---------- organising ----------
+
+export function RenameDialog({ current, fallback, onClose, onSave }: {
+  current: string; fallback: string; onClose: () => void; onSave: (name: string) => void;
+}) {
+  const [name, setName] = useState(current);
+  return (
+    <Modal title="Rename service" onClose={onClose}>
+      <form className="modal-form" onSubmit={(e) => { e.preventDefault(); onSave(name); }}>
+        <div className="modal-body">
+          <label className="field">
+            <span>Name</span>
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={fallback} />
+          </label>
+          <p className="hint">Leave it empty to go back to "{fallback}".</p>
+        </div>
+        <footer className="modal-foot">
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary">Save name</button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+export function MergeDialog({ items, onClose, onMerge }: {
+  items: { domain: string; name: string; messages: number }[];
+  onClose: () => void;
+  onMerge: (target: string, name: string) => void;
+}) {
+  const biggest = [...items].sort((a, b) => b.messages - a.messages)[0];
+  const [target, setTarget] = useState(biggest.domain);
+  const [name, setName] = useState(biggest.name);
+  return (
+    <Modal title={`Merge ${n(items.length)} services into one`} onClose={onClose}>
+      <form className="modal-form" onSubmit={(e) => { e.preventDefault(); onMerge(target, name); }}>
+        <div className="modal-body">
+          <p>Use this when one company sends from several domains. Future mail from any of them joins the merged service, and you can separate them again later.</p>
+          <ul className="folders">
+            {items.map((i) => (
+              <li key={i.domain}>
+                <label className="checkline">
+                  <input type="radio" name="merge-target" checked={target === i.domain}
+                    onChange={() => { setTarget(i.domain); setName(i.name); }} />
+                  <span className="folder-name">{i.name} <span className="folder-count">{i.domain}</span></span>
+                  <span className="folder-count">{plural(i.messages, "email")}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <label className="field">
+            <span>Name of the merged service</span>
+            <input value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+        </div>
+        <footer className="modal-foot">
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary">Merge services</button>
+        </footer>
+      </form>
     </Modal>
   );
 }

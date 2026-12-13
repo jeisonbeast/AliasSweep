@@ -13,7 +13,9 @@ time or a few hundred services in one go.
 
 It runs on your own computer. macOS, Windows and Linux.
 
-![AliasSweep](docs/screenshot-light.png)
+![Services view](docs/screenshot-light.png)
+
+![Alias view](docs/screenshot-aliases.png)
 
 ## What it does
 
@@ -25,12 +27,22 @@ It runs on your own computer. macOS, Windows and Linux.
 - **Unsubscribes for you.** It uses whatever the sender offers, best option first:
   one-click unsubscribe, then an unsubscribe email sent from your mailbox, and
   if all they give is a web page it hands you the link.
+- **Turns it around.** The alias view lists every service writing to one alias.
+  An alias you only ever gave to one shop, with four senders on it, has been
+  sold or leaked, and now you can see that at a glance.
+- **Checks that unsubscribing worked.** If a sender keeps writing a few days
+  after you unsubscribed, the service is flagged "Still mailing".
+- **Lets you tidy the list as you go.** Mark a service "keep" or "done" and it
+  drops out of the review list. Merge services when one company sends from
+  several domains, rename them, or split a mailing platform's domain so each
+  brand on it shows separately.
 - **Moves mail to Trash**, not into the void. If you delete something by
   mistake it is still in your Trash folder.
 - **Knows SimpleLogin**, both simplelogin.io and a server you host yourself. It
   reads the real sender and the alias from the headers SimpleLogin adds. If you
-  give it an API key it also shows which aliases are switched off and can switch
-  one off for you.
+  give it an API key it also shows which aliases are switched off, can switch
+  one off for you, and can block a single sender on an alias while the alias
+  keeps working for everyone else.
 - **Works with any IMAP mailbox.** Proton Mail (through Bridge), Gmail, iCloud,
   Fastmail, your own server.
 - **Updates itself.** When a new version is published here, the app offers to

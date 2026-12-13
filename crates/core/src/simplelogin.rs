@@ -181,3 +181,100 @@ pub fn set_alias_enabled(
     )?;
     Ok(state)
 }
+
+#[derive(Deserialize)]
+struct ContactPage {
+    contacts: Vec<ApiContact>,
+}
+
+#[derive(Deserialize)]
+struct ApiContact {
+    id: i64,
+    contact: String,
+    #[serde(default)]
+    block_forward: bool,
+}
+
+#[derive(Deserialize)]
+struct BlockToggled {
+    block_forward: bool,
+}
+
+/// Blocks (or unblocks) one service on one alias: SimpleLogin stops forwarding
+/// that sender's mail while the alias keeps working for everyone else.
+/// Returns how many of the alias's contacts were switched.
+pub fn set_sender_blocked(
+    conn: &Connection,
+    service: &str,
+    alias: &str,
+    blocked: bool,
+    key_for: &dyn Fn(i64) -> Result<String>,
+) -> Result<u64> {
+    let alias = alias.to_lowercase();
+    let found: Option<(i64, i64, String)> = conn
+        .query_row(
+            "SELECT a.instance_id, a.alias_id, i.base_url FROM sl_aliases a JOIN sl_instances i ON i.id=a.instance_id \
+             WHERE a.email=? LIMIT 1",
+            [&alias],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    let (instance_id, alias_id, base_url) = found
+        .ok_or_else(|| anyhow!("{alias} isn't in any linked SimpleLogin account. Refresh the alias list and try again."))?;
+    let key = key_for(instance_id)?;
+    let agent = http_agent()?;
+
+    // The addresses this service has used to write to this alias.
+    let mut st = conn.prepare("SELECT DISTINCT from_addr, sender_domain FROM messages WHERE service=? AND alias=?")?;
+    let seen: Vec<(String, String)> =
+        st.query_map(params![service, alias], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let addresses: Vec<&str> = seen.iter().map(|s| s.0.as_str()).collect();
+    let whole_domains: Vec<&str> =
+        if service.contains('@') { Vec::new() } else { seen.iter().map(|s| s.1.as_str()).collect() };
+
+    let mut matched = 0u64;
+    let mut changed = 0u64;
+    for page in 0.. {
+        if page > 0 {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let res: ContactPage =
+            get_json(&agent, &format!("{base_url}/api/aliases/{alias_id}/contacts?page_id={page}"), &key)?;
+        if res.contacts.is_empty() {
+            break;
+        }
+        for c in &res.contacts {
+            let email = c.contact.to_lowercase();
+            let ours = addresses.contains(&email.as_str())
+                || whole_domains.contains(&crate::parse::registrable_domain(&email).as_str());
+            if !ours {
+                continue;
+            }
+            matched += 1;
+            if c.block_forward != blocked {
+                let t: BlockToggled = agent
+                    .post(&format!("{base_url}/api/contacts/{}/toggle", c.id))
+                    .header("Authentication", &key)
+                    .send_empty()
+                    .map_err(api_error)?
+                    .body_mut()
+                    .read_json()?;
+                if t.block_forward == blocked {
+                    changed += 1;
+                }
+            }
+        }
+    }
+    if matched == 0 {
+        return Err(anyhow!("SimpleLogin has no contact for this sender on {alias}, so there is nothing to block."));
+    }
+    if blocked {
+        conn.execute(
+            "INSERT OR REPLACE INTO sl_blocks (service, alias, at) VALUES (?,?,?)",
+            params![service, alias, crate::now()],
+        )?;
+    } else {
+        conn.execute("DELETE FROM sl_blocks WHERE service=? AND alias=?", params![service, alias])?;
+    }
+    Ok(changed)
+}

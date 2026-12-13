@@ -150,11 +150,60 @@ async fn service_detail(state: State<'_, AppState>, account_id: Option<i64>, dom
 async fn list_messages(
     state: State<'_, AppState>,
     account_id: Option<i64>,
-    domain: String,
+    domain: Option<String>,
     alias: Option<String>,
 ) -> CmdResult<Vec<MessageRow>> {
     let path = state.db_path.clone();
-    run(move || db::list_messages(&db::open(&path)?, account_id, &domain, alias.as_deref(), 500)).await
+    run(move || db::list_messages(&db::open(&path)?, account_id, domain.as_deref(), alias.as_deref(), 500)).await
+}
+
+#[tauri::command]
+async fn list_aliases(state: State<'_, AppState>, account_id: Option<i64>, search: String) -> CmdResult<Vec<AliasSummary>> {
+    let path = state.db_path.clone();
+    run(move || db::list_aliases(&db::open(&path)?, account_id, &search)).await
+}
+
+#[tauri::command]
+async fn alias_detail(state: State<'_, AppState>, account_id: Option<i64>, alias: String) -> CmdResult<AliasDetail> {
+    let path = state.db_path.clone();
+    run(move || db::alias_detail(&db::open(&path)?, account_id, &alias)).await
+}
+
+// ---------- organising services ----------
+
+#[tauri::command]
+async fn set_mark(state: State<'_, AppState>, services: Vec<String>, mark: Option<String>) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || db::set_mark(&db::open(&path)?, &services, mark.as_deref())).await
+}
+
+#[tauri::command]
+async fn rename_service(state: State<'_, AppState>, service: String, name: String) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || db::rename_service(&db::open(&path)?, &service, &name)).await
+}
+
+#[tauri::command]
+async fn merge_services(
+    state: State<'_, AppState>,
+    sources: Vec<String>,
+    target: String,
+    name: Option<String>,
+) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || db::merge_services(&mut db::open(&path)?, &sources, &target, name.as_deref())).await
+}
+
+#[tauri::command]
+async fn separate_service(state: State<'_, AppState>, source: String) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || db::separate_service(&db::open(&path)?, &source)).await
+}
+
+#[tauri::command]
+async fn split_domain(state: State<'_, AppState>, domain: String, on: bool) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || db::split_domain(&mut db::open(&path)?, &domain, on)).await
 }
 
 // ---------- actions ----------
@@ -324,6 +373,12 @@ async fn install_update(app: AppHandle) -> CmdResult<()> {
     app.restart()
 }
 
+#[tauri::command]
+async fn sl_block_sender(state: State<'_, AppState>, service: String, alias: String, blocked: bool) -> CmdResult<u64> {
+    let path = state.db_path.clone();
+    run(move || simplelogin::set_sender_blocked(&db::open(&path)?, &service, &alias, blocked, &sl_key)).await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -354,6 +409,14 @@ fn main() {
             sl_delete,
             sl_sync,
             sl_set_alias,
+            sl_block_sender,
+            list_aliases,
+            alias_detail,
+            set_mark,
+            rename_service,
+            merge_services,
+            separate_service,
+            split_domain,
             app_version,
             check_update,
             install_update

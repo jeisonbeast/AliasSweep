@@ -48,7 +48,7 @@ fn sync_group_and_delete() {
     assert_eq!(sync::sync_account(&mut conn, &acc, "pw", &|_| {}).unwrap().added, 0);
 
     // Delete one alias's mail: gone locally, moved to Trash on the server.
-    let target = Target { domain: "netflix.com".into(), alias: Some("netflix0@alias.test".into()) };
+    let target = Target { domain: Some("netflix.com".into()), alias: Some("netflix0@alias.test".into()) };
     let moved = actions::delete(&mut conn, None, &[target], &[], &|_| Ok("pw".into()), &|_| {}).unwrap();
     assert_eq!(moved, 18);
     let after = sync::sync_account(&mut conn, &acc, "pw", &|_| {}).unwrap();
@@ -57,8 +57,16 @@ fn sync_group_and_delete() {
     assert_eq!(db::service_detail(&conn, None, "netflix.com").unwrap().aliases.len(), 2);
 
     // Delete a whole service.
-    let target = Target { domain: "acme.co.uk".into(), alias: None };
+    let target = Target { domain: Some("acme.co.uk".into()), alias: None };
     assert_eq!(actions::delete(&mut conn, None, &[target], &[], &|_| Ok("pw".into()), &|_| {}).unwrap(), 20);
     assert_eq!(db::list_services(&conn, None, "").unwrap().len(), 1);
+
+    // An alias-wide target clears what is left on that alias, whatever the service.
+    let target = Target { domain: None, alias: Some("netflix1@alias.test".into()) };
+    assert_eq!(actions::delete(&mut conn, None, &[target], &[], &|_| Ok("pw".into()), &|_| {}).unwrap(), 14);
+    // A target that names nothing is refused instead of matching everything.
+    let nothing = Target { domain: None, alias: None };
+    assert!(actions::delete(&mut conn, None, &[nothing], &[], &|_| Ok("pw".into()), &|_| {}).is_err());
+    assert_eq!(db::stats(&conn, None).unwrap().messages, 13);
     let _ = std::fs::remove_file(&path);
 }

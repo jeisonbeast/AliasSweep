@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { mock } from "./mock";
 import type {
-  Account, Folder, MessageRow, Progress, ServiceDetail, ServiceSummary,
+  Account, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Progress, ServiceDetail, ServiceSummary,
   SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
 } from "./types";
 
@@ -25,8 +25,20 @@ export const api = {
     call<ServiceSummary[]>("list_services", { accountId, search }),
   serviceDetail: (accountId: number | null, domain: string) =>
     call<ServiceDetail>("service_detail", { accountId, domain }),
-  listMessages: (accountId: number | null, domain: string, alias: string | null) =>
+  listMessages: (accountId: number | null, domain: string | null, alias: string | null) =>
     call<MessageRow[]>("list_messages", { accountId, domain, alias }),
+  listAliases: (accountId: number | null, search: string) =>
+    call<AliasSummary[]>("list_aliases", { accountId, search }),
+  aliasDetail: (accountId: number | null, alias: string) =>
+    call<AliasDetail>("alias_detail", { accountId, alias }),
+  setMark: (services: string[], mark: Mark) => call<void>("set_mark", { services, mark }),
+  renameService: (service: string, name: string) => call<void>("rename_service", { service, name }),
+  mergeServices: (sources: string[], target: string, name: string | null) =>
+    call<void>("merge_services", { sources, target, name }),
+  separateService: (source: string) => call<void>("separate_service", { source }),
+  splitDomain: (domain: string, on: boolean) => call<void>("split_domain", { domain, on }),
+  slBlockSender: (service: string, alias: string, blocked: boolean) =>
+    call<number>("sl_block_sender", { service, alias, blocked }),
   deleteMail: (accountId: number | null, targets: Target[], messageIds: number[] = []) =>
     call<number>("delete_mail", { accountId, targets, messageIds }),
   unsubscribe: (accountId: number | null, targets: Target[]) =>

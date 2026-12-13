@@ -24,7 +24,10 @@ export interface Folder {
   messages: number;
 }
 
+export type Mark = "keep" | "done" | null;
+
 export interface ServiceSummary {
+  /** The service key: a sender domain, or one sender address on a split domain. */
   domain: string;
   name: string;
   messages: number;
@@ -32,9 +35,14 @@ export interface ServiceSummary {
   lastDate: number;
   canUnsubscribe: boolean;
   unsubscribedAliases: number;
+  mark: Mark;
+  mailAfterUnsubscribe: number;
 }
 
-export interface AliasSummary {
+/** One service writing to one alias. */
+export interface Pair {
+  domain: string;
+  name: string;
   alias: string;
   messages: number;
   lastDate: number;
@@ -42,6 +50,8 @@ export interface AliasSummary {
   canUnsubscribe: boolean;
   unsubscribedAt: number | null;
   unsubscribeStatus: string | null;
+  mailAfterUnsubscribe: number;
+  senderBlocked: boolean;
   slEnabled: boolean | null;
   slNote: string | null;
 }
@@ -49,9 +59,30 @@ export interface AliasSummary {
 export interface ServiceDetail {
   domain: string;
   name: string;
+  customName: boolean;
   messages: number;
+  mark: Mark;
   senders: string[];
-  aliases: AliasSummary[];
+  merged: string[];
+  isSplit: boolean;
+  aliases: Pair[];
+}
+
+export interface AliasSummary {
+  alias: string;
+  messages: number;
+  services: number;
+  lastDate: number;
+  slEnabled: boolean | null;
+  slNote: string | null;
+}
+
+export interface AliasDetail {
+  alias: string;
+  messages: number;
+  slEnabled: boolean | null;
+  slNote: string | null;
+  services: Pair[];
 }
 
 export interface MessageRow {
@@ -71,8 +102,9 @@ export interface Stats {
   aliases: number;
 }
 
+/** A whole service, a whole alias, or one service on one alias. */
 export interface Target {
-  domain: string;
+  domain?: string | null;
   alias?: string | null;
 }
 

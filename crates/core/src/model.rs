@@ -37,6 +37,7 @@ pub struct Folder {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceSummary {
+    /// The service key: a sender domain, or a sender address for a split domain.
     pub domain: String,
     pub name: String,
     pub messages: i64,
@@ -44,11 +45,19 @@ pub struct ServiceSummary {
     pub last_date: i64,
     pub can_unsubscribe: bool,
     pub unsubscribed_aliases: i64,
+    /// "keep", "done" or nothing.
+    pub mark: Option<String>,
+    /// Emails that arrived after an unsubscribe should have taken effect.
+    pub mail_after_unsubscribe: i64,
 }
 
+/// One service writing to one alias. Shown as a row under a service
+/// (one row per alias) and under an alias (one row per service).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AliasSummary {
+pub struct Pair {
+    pub domain: String,
+    pub name: String,
     pub alias: String,
     pub messages: i64,
     pub last_date: i64,
@@ -56,6 +65,8 @@ pub struct AliasSummary {
     pub can_unsubscribe: bool,
     pub unsubscribed_at: Option<i64>,
     pub unsubscribe_status: Option<String>,
+    pub mail_after_unsubscribe: i64,
+    pub sender_blocked: bool,
     /// Some(true/false) when the alias is known to a linked SimpleLogin instance.
     pub sl_enabled: Option<bool>,
     pub sl_note: Option<String>,
@@ -66,9 +77,36 @@ pub struct AliasSummary {
 pub struct ServiceDetail {
     pub domain: String,
     pub name: String,
+    pub custom_name: bool,
     pub messages: i64,
+    pub mark: Option<String>,
     pub senders: Vec<String>,
-    pub aliases: Vec<AliasSummary>,
+    /// Sender domains merged into this service, beyond its own.
+    pub merged: Vec<String>,
+    /// True when this service is one sender address carved out of a shared domain.
+    pub is_split: bool,
+    pub aliases: Vec<Pair>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AliasSummary {
+    pub alias: String,
+    pub messages: i64,
+    pub services: i64,
+    pub last_date: i64,
+    pub sl_enabled: Option<bool>,
+    pub sl_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AliasDetail {
+    pub alias: String,
+    pub messages: i64,
+    pub sl_enabled: Option<bool>,
+    pub sl_note: Option<String>,
+    pub services: Vec<Pair>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,13 +130,24 @@ pub struct Stats {
     pub aliases: i64,
 }
 
-/// What an action applies to: a whole service, or one alias within it.
+/// What an action applies to: a whole service, a whole alias, or one
+/// service on one alias. At least one of the two must be set.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
-    pub domain: String,
+    #[serde(default)]
+    pub domain: Option<String>,
     #[serde(default)]
     pub alias: Option<String>,
+}
+
+impl Target {
+    pub fn check(&self) -> anyhow::Result<()> {
+        if self.domain.is_none() && self.alias.is_none() {
+            anyhow::bail!("Nothing was selected.");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

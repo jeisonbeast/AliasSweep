@@ -2,7 +2,7 @@
 
 use crate::imap_client::{self, uid_sets};
 use crate::model::{Account, Progress};
-use crate::{parse, with_session};
+use crate::{db, parse, with_session};
 use anyhow::Result;
 use imap::types::{Flag, NameAttribute};
 use imap::Session;
@@ -124,6 +124,7 @@ fn sync_folder<T: Read + Write>(
     let missing: Vec<u32> = on_server.difference(&stored).copied().collect();
     let total = missing.len() as u64;
     let mut done = 0u64;
+    let resolver = db::ServiceResolver::load(conn)?;
     let report = |done: u64| {
         progress(Progress { account_id: acc.id, phase: "sync".into(), folder: folder.to_string(), done, total })
     };
@@ -134,8 +135,8 @@ fn sync_folder<T: Read + Write>(
         {
             let mut ins = tx.prepare(
                 "INSERT OR REPLACE INTO messages (account_id, folder_id, uid, dedup_key, date, subject, \
-                 from_name, from_addr, sender_domain, alias, via_sl, unsub_http, unsub_mailto, unsub_one_click, seen) \
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 from_name, from_addr, sender_domain, service, alias, via_sl, unsub_http, unsub_mailto, unsub_one_click, seen) \
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?;
             for f in fetched.iter() {
                 let (Some(uid), Some(raw)) = (f.uid, f.header()) else { continue };
@@ -147,7 +148,7 @@ fn sync_folder<T: Read + Write>(
                 let seen = f.flags().iter().any(|fl| matches!(fl, Flag::Seen));
                 ins.execute(params![
                     acc.id, folder_id, uid, dedup, p.date.unwrap_or(0), p.subject, p.from_name, p.from_addr,
-                    p.sender_domain, p.alias, p.via_sl, p.unsub_http, p.unsub_mailto, p.unsub_one_click, seen
+                    p.sender_domain, resolver.resolve(&p.sender_domain, &p.from_addr), p.alias, p.via_sl, p.unsub_http, p.unsub_mailto, p.unsub_one_click, seen
                 ])?;
                 summary.added += 1;
             }

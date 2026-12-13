@@ -1,0 +1,268 @@
+import { useEffect, useState } from "react";
+import { api } from "../lib/api";
+import type { AliasDetail, Mark, MessageRow, Pair, ServiceDetail, Target } from "../lib/types";
+import { day, n, plural, splitAddress } from "../lib/format";
+import { Monogram } from "./Monogram";
+import { ChevronIcon, TrashIcon } from "./Icons";
+
+export interface Actions {
+  disabled: boolean;
+  accountId: number | null;
+  version: number;
+  onUnsubscribe: (targets: Target[], label: string, pairs: number) => void;
+  onDelete: (targets: Target[], label: string, emails: number) => void;
+  onDeleteMessage: (id: number) => void;
+  onToggleAlias: (alias: string, enable: boolean) => void;
+  onBlockSender: (pair: Pair, block: boolean) => void;
+}
+
+interface ServiceProps extends Actions {
+  detail: ServiceDetail;
+  onMark: (mark: Mark) => void;
+  onRename: () => void;
+  onSeparate: (source: string) => void;
+  onSplit: (on: boolean) => void;
+}
+
+export function ServiceDetailView(p: ServiceProps) {
+  const { detail: d } = p;
+  const canUnsub = d.aliases.some((a) => a.canUnsubscribe);
+  const whole: Target[] = [{ domain: d.domain }];
+  const after = d.aliases.reduce((t, a) => t + a.mailAfterUnsubscribe, 0);
+  const splitDomain = d.isSplit ? d.domain.slice(d.domain.lastIndexOf("@") + 1) : d.domain;
+
+  return (
+    <section className="detail" aria-label={d.name}>
+      <header className="detail-head">
+        <Monogram name={d.name} domain={d.domain} large />
+        <div className="detail-title">
+          <h1>{d.name}</h1>
+          <p>{plural(d.messages, "email")} to {plural(d.aliases.length, "alias", "aliases")} from {d.domain}</p>
+        </div>
+        <div className="detail-actions">
+          <button className="btn btn-primary" disabled={p.disabled || !canUnsub}
+            title={canUnsub ? undefined : "This sender doesn't include an unsubscribe option"}
+            onClick={() => p.onUnsubscribe(whole, d.name, d.aliases.length)}>
+            {d.aliases.length > 1 ? "Unsubscribe all" : "Unsubscribe"}
+          </button>
+          <button className="btn btn-danger" disabled={p.disabled} onClick={() => p.onDelete(whole, d.name, d.messages)}>
+            Move to Trash
+          </button>
+        </div>
+      </header>
+
+      <div className="organise">
+        <button className={`pill ${d.mark === "keep" ? "is-on" : ""}`} aria-pressed={d.mark === "keep"}
+          title="Keep this service out of the cleanup list" onClick={() => p.onMark(d.mark === "keep" ? null : "keep")}>
+          {d.mark === "keep" ? "Kept" : "Keep"}
+        </button>
+        <button className={`pill ${d.mark === "done" ? "is-on" : ""}`} aria-pressed={d.mark === "done"}
+          title="You've dealt with this service" onClick={() => p.onMark(d.mark === "done" ? null : "done")}>
+          {d.mark === "done" ? "Marked done" : "Mark done"}
+        </button>
+        <button className="pill" onClick={p.onRename}>Rename</button>
+        <button className="pill" onClick={() => p.onSplit(!d.isSplit)}
+          title={d.isSplit
+            ? `Show everything from ${splitDomain} as one service again`
+            : "For a mailing platform many brands send through: make each sender address its own service"}>
+          {d.isSplit ? `Rejoin ${splitDomain}` : "Split by sender"}
+        </button>
+      </div>
+
+      {d.senders.length > 0 && (
+        <p className="senders">Sends as {d.senders.slice(0, 3).join(", ")}{d.senders.length > 3 ? ` and ${d.senders.length - 3} more` : ""}</p>
+      )}
+      {d.merged.length > 0 && (
+        <p className="senders merged">
+          Also includes
+          {d.merged.map((m) => (
+            <span key={m} className="merged-item">
+              {m} <button className="link" onClick={() => p.onSeparate(m)}>Separate</button>
+            </span>
+          ))}
+        </p>
+      )}
+      {after > 0 && (
+        <p className="notice notice-warn">
+          {plural(after, "email")} arrived after you unsubscribed. This sender isn't honouring it; block the sender
+          or turn the alias off instead.
+        </p>
+      )}
+
+      <h2 className="section-title">
+        {d.aliases.length > 1 ? `Your ${d.aliases.length} aliases with ${d.name}` : `Your alias with ${d.name}`}
+      </h2>
+      <PairList pairs={d.aliases} mode="alias" actions={p} resetKey={d.domain} />
+    </section>
+  );
+}
+
+interface AliasProps extends Actions {
+  detail: AliasDetail;
+}
+
+export function AliasDetailView(p: AliasProps) {
+  const { detail: d } = p;
+  const [local, host] = splitAddress(d.alias);
+  const canUnsub = d.services.some((s) => s.canUnsubscribe);
+  const whole: Target[] = [{ alias: d.alias }];
+
+  return (
+    <section className="detail" aria-label={d.alias}>
+      <header className="detail-head">
+        <span className="mono mono-lg mono-alias" aria-hidden="true">@</span>
+        <div className="detail-title">
+          <h1 className="alias-title"><span>{local}</span><span className="alias-host">{host}</span></h1>
+          <p>
+            {plural(d.messages, "email")} from {plural(d.services.length, "service")}
+            {d.slNote ? `, noted "${d.slNote}"` : ""}
+          </p>
+        </div>
+        <div className="detail-actions">
+          <button className="btn btn-primary" disabled={p.disabled || !canUnsub}
+            onClick={() => p.onUnsubscribe(whole, d.alias, d.services.length)}>
+            {d.services.length > 1 ? "Unsubscribe all" : "Unsubscribe"}
+          </button>
+          <button className="btn btn-danger" disabled={p.disabled} onClick={() => p.onDelete(whole, d.alias, d.messages)}>
+            Move to Trash
+          </button>
+        </div>
+      </header>
+
+      <div className="organise">
+        {d.slEnabled !== null && (
+          <button className={`pill ${d.slEnabled ? "" : "is-on"}`} disabled={p.disabled}
+            title="Switches the alias in SimpleLogin. An alias that is off receives nothing."
+            onClick={() => p.onToggleAlias(d.alias, !d.slEnabled)}>
+            {d.slEnabled ? "Turn off alias" : "Alias is off. Turn on"}
+          </button>
+        )}
+      </div>
+
+      {d.services.length > 1 && (
+        <p className="notice">
+          {n(d.services.length)} different services write to this alias. If you gave it to only one of them, it was
+          shared or leaked.
+        </p>
+      )}
+
+      <h2 className="section-title">
+        {d.services.length > 1 ? `The ${d.services.length} services writing to this alias` : "The service writing to this alias"}
+      </h2>
+      <PairList pairs={d.services} mode="service" actions={p} resetKey={d.alias} />
+    </section>
+  );
+}
+
+/** The ledger: one row per alias (under a service) or per service (under an alias). */
+function PairList({ pairs, mode, actions, resetKey }: { pairs: Pair[]; mode: "alias" | "service"; actions: Actions; resetKey: string }) {
+  const key = (x: Pair) => x.domain + "|" + x.alias;
+  const [open, setOpen] = useState<string | null>(null);
+  const [messages, setMessages] = useState<MessageRow[]>([]);
+  const current = pairs.find((x) => key(x) === open) ?? null;
+
+  useEffect(() => setOpen(pairs.length === 1 ? key(pairs[0]) : null), [resetKey]);
+
+  useEffect(() => {
+    let live = true;
+    if (!current) return setMessages([]);
+    api.listMessages(actions.accountId, current.domain, current.alias)
+      .then((m) => live && setMessages(m)).catch(() => live && setMessages([]));
+    return () => { live = false; };
+  }, [open, actions.accountId, actions.version]);
+
+  const peak = Math.max(1, ...pairs.map((x) => x.messages));
+  return (
+    <ul className="ledger">
+      {pairs.map((x) => (
+        <PairRow key={key(x)} x={x} mode={mode} peak={peak} open={open === key(x)} actions={actions}
+          messages={open === key(x) ? messages : []}
+          onOpen={() => setOpen(open === key(x) ? null : key(x))} />
+      ))}
+    </ul>
+  );
+}
+
+interface RowProps {
+  x: Pair;
+  mode: "alias" | "service";
+  peak: number;
+  open: boolean;
+  actions: Actions;
+  messages: MessageRow[];
+  onOpen: () => void;
+}
+
+function PairRow({ x, mode, peak, open, actions: p, messages, onOpen }: RowProps) {
+  const [local, host] = splitAddress(x.alias);
+  const target: Target[] = [{ domain: x.domain, alias: x.alias }];
+  const label = `${x.name} (${x.alias})`;
+  const unsubscribed = x.unsubscribeStatus === "done" || x.unsubscribeStatus === "sent";
+  const status = unsubscribed
+    ? `Unsubscribed ${day(x.unsubscribedAt ?? 0, true)}`
+    : x.unsubscribeStatus === "open" ? "Unsubscribe link opened" : null;
+  const canBlock = x.slEnabled !== null && x.viaSimplelogin;
+
+  return (
+    <li className={`alias ${open ? "is-open" : ""} ${x.slEnabled === false ? "is-off" : ""}`}>
+      <div className="alias-row">
+        <button className="alias-main" onClick={onOpen} aria-expanded={open}>
+          <span className="chev"><ChevronIcon /></span>
+          {mode === "service" && <Monogram name={x.name} domain={x.domain} />}
+          <span className="alias-text">
+            {mode === "alias"
+              ? <span className="alias-addr"><strong>{local}</strong>{host}</span>
+              : <span className="alias-addr"><strong>{x.name}</strong> {x.domain}</span>}
+            <span className="alias-meta">
+              {mode === "alias" && x.slNote && <span>{x.slNote}</span>}
+              <span>Last email {day(x.lastDate, true)}</span>
+              {x.mailAfterUnsubscribe > 0
+                ? <span className="tag tag-warn">{n(x.mailAfterUnsubscribe)} since unsubscribing</span>
+                : status && <span className="tag tag-done">{status}</span>}
+              {x.senderBlocked && <span className="tag tag-off">Sender blocked</span>}
+              {mode === "alias" && x.slEnabled === false && <span className="tag tag-off">Alias off</span>}
+            </span>
+          </span>
+          <span className="alias-count">
+            {n(x.messages)}
+            <span className="bar"><span style={{ width: `${Math.max(3, (x.messages / peak) * 100)}%` }} /></span>
+          </span>
+        </button>
+        <div className="alias-actions">
+          <button className="btn btn-small" disabled={p.disabled || !x.canUnsubscribe}
+            title={x.canUnsubscribe ? undefined : "No unsubscribe option in these emails"}
+            onClick={() => p.onUnsubscribe(target, label, 1)}>Unsubscribe</button>
+          {canBlock && (
+            <button className="btn btn-small" disabled={p.disabled} onClick={() => p.onBlockSender(x, !x.senderBlocked)}
+              title="SimpleLogin stops forwarding this sender's mail to you. The alias keeps working for everyone else.">
+              {x.senderBlocked ? "Unblock sender" : "Block sender"}
+            </button>
+          )}
+          {mode === "alias" && x.slEnabled !== null && (
+            <button className="btn btn-small" disabled={p.disabled} onClick={() => p.onToggleAlias(x.alias, x.slEnabled === false)}
+              title="Switches the alias in SimpleLogin. An alias that is off receives nothing.">
+              {x.slEnabled ? "Turn off alias" : "Turn on alias"}
+            </button>
+          )}
+          <button className="btn btn-small btn-danger" disabled={p.disabled}
+            onClick={() => p.onDelete(target, label, x.messages)}>Move to Trash</button>
+        </div>
+      </div>
+      {open && (
+        <ul className="messages">
+          {messages.map((m) => (
+            <li key={m.id} className={m.seen ? "" : "is-unread"}>
+              <span className="msg-subject">{m.subject || "No subject"}</span>
+              <span className="msg-date">{day(m.date)}</span>
+              <button className="icon-btn" disabled={p.disabled} onClick={() => p.onDeleteMessage(m.id)}
+                aria-label={`Move "${m.subject}" to Trash`} title="Move to Trash"><TrashIcon /></button>
+            </li>
+          ))}
+          {x.messages > messages.length && messages.length > 0 && (
+            <li className="msg-more">Showing the newest {n(messages.length)} of {n(x.messages)}</li>
+          )}
+        </ul>
+      )}
+    </li>
+  );
+}

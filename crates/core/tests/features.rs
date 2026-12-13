@@ -1,0 +1,118 @@
+//! Merging, splitting, marks, the alias view and the "still mailing" check,
+//! exercised on a database filled by hand (no mail server needed).
+
+use aliassweep_core::db;
+use rusqlite::{params, Connection};
+
+fn setup() -> Connection {
+    let path = std::env::temp_dir().join(format!("aliassweep-feat-{}-{:?}.sqlite", std::process::id(), std::thread::current().id()));
+    let _ = std::fs::remove_file(&path);
+    let conn = db::open(&path).unwrap();
+    conn.execute_batch(
+        "INSERT INTO accounts (id,name,email,username,imap_host,imap_port,imap_security,smtp_host,smtp_port,smtp_security) \
+         VALUES (1,'t','me@t','me','h',1,'none','h',1,'none'); \
+         INSERT INTO folders (id,account_id,name,enabled) VALUES (1,1,'INBOX',1);",
+    )
+    .unwrap();
+    conn
+}
+
+fn add(conn: &Connection, uid: i64, addr: &str, name: &str, alias: &str, date: i64) {
+    let domain = aliassweep_core::parse::registrable_domain(addr);
+    let service = db::ServiceResolver::load(conn).unwrap().resolve(&domain, addr);
+    conn.execute(
+        "INSERT INTO messages (account_id,folder_id,uid,dedup_key,date,subject,from_name,from_addr,sender_domain,service,alias,unsub_http) \
+         VALUES (1,1,?1,?1,?2,'s',?3,?4,?5,?6,?7,'https://x/u')",
+        params![uid, date, name, addr, domain, service, alias],
+    )
+    .unwrap();
+}
+
+#[test]
+fn merge_rename_and_separate() {
+    let mut conn = setup();
+    add(&conn, 1, "a@acme.com", "Acme", "one@x.test", 100);
+    add(&conn, 2, "b@acme-mail.net", "Acme", "one@x.test", 100);
+    add(&conn, 3, "c@acme-mail.net", "Acme", "two@x.test", 100);
+    add(&conn, 4, "n@other.org", "Other", "two@x.test", 100);
+    assert_eq!(db::list_services(&conn, None, "").unwrap().len(), 3);
+
+    db::merge_services(&mut conn, &["acme.com".into(), "acme-mail.net".into()], "acme.com", Some("Acme Corp")).unwrap();
+    let list = db::list_services(&conn, None, "").unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0].domain.as_str(), list[0].name.as_str(), list[0].messages, list[0].aliases), ("acme.com", "Acme Corp", 3, 2));
+    let detail = db::service_detail(&conn, None, "acme.com").unwrap();
+    assert_eq!(detail.merged, vec!["acme-mail.net".to_string()]);
+    assert!(detail.custom_name);
+
+    // Mail that arrives later from the merged domain lands in the merged service.
+    add(&conn, 5, "d@acme-mail.net", "Acme", "one@x.test", 200);
+    assert_eq!(db::service_detail(&conn, None, "acme.com").unwrap().messages, 4);
+    // Searching by the custom name or the folded-in domain both find it.
+    assert_eq!(db::list_services(&conn, None, "corp").unwrap().len(), 1);
+    assert_eq!(db::list_services(&conn, None, "acme-mail").unwrap().len(), 1);
+
+    db::separate_service(&conn, "acme-mail.net").unwrap();
+    assert_eq!(db::list_services(&conn, None, "").unwrap().len(), 3);
+    db::rename_service(&conn, "acme.com", "").unwrap();
+    assert_eq!(db::service_detail(&conn, None, "acme.com").unwrap().name, "Acme");
+}
+
+#[test]
+fn split_a_shared_domain() {
+    let mut conn = setup();
+    add(&conn, 1, "brand-a@sendgrid.net", "Brand A", "one@x.test", 100);
+    add(&conn, 2, "brand-a@sendgrid.net", "Brand A", "one@x.test", 100);
+    add(&conn, 3, "brand-b@sendgrid.net", "Brand B", "two@x.test", 100);
+    assert_eq!(db::list_services(&conn, None, "").unwrap().len(), 1);
+    db::split_domain(&mut conn, "sendgrid.net", true).unwrap();
+    let list = db::list_services(&conn, None, "").unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0].domain.as_str(), list[0].name.as_str(), list[0].messages), ("brand-a@sendgrid.net", "Brand A", 2));
+    assert!(db::service_detail(&conn, None, "brand-b@sendgrid.net").unwrap().is_split);
+    add(&conn, 4, "brand-c@sendgrid.net", "Brand C", "one@x.test", 100);
+    assert_eq!(db::list_services(&conn, None, "").unwrap().len(), 3);
+    db::split_domain(&mut conn, "sendgrid.net", false).unwrap();
+    let list = db::list_services(&conn, None, "").unwrap();
+    assert_eq!((list.len(), list[0].domain.as_str(), list[0].messages), (1, "sendgrid.net", 4));
+}
+
+#[test]
+fn marks_alias_view_and_still_mailing() {
+    let conn = setup();
+    let day = 86400;
+    add(&conn, 1, "a@acme.com", "Acme", "shared@x.test", 10 * day);
+    add(&conn, 2, "n@other.org", "Other", "shared@x.test", 10 * day);
+    add(&conn, 3, "z@third.io", "Third", "shared@x.test", 10 * day);
+    add(&conn, 4, "a@acme.com", "Acme", "solo@x.test", 10 * day);
+
+    db::set_mark(&conn, &["other.org".into()], Some("keep")).unwrap();
+    db::set_mark(&conn, &["third.io".into()], Some("done")).unwrap();
+    let list = db::list_services(&conn, None, "").unwrap();
+    let mark = |d: &str| list.iter().find(|s| s.domain == d).unwrap().mark.clone();
+    assert_eq!((mark("acme.com"), mark("other.org"), mark("third.io")), (None, Some("keep".into()), Some("done".into())));
+    db::set_mark(&conn, &["third.io".into()], None).unwrap();
+    assert!(db::service_detail(&conn, None, "third.io").unwrap().mark.is_none());
+
+    // The alias view: the alias three services write to comes first.
+    let aliases = db::list_aliases(&conn, None, "").unwrap();
+    assert_eq!((aliases[0].alias.as_str(), aliases[0].services, aliases[0].messages), ("shared@x.test", 3, 3));
+    assert_eq!(aliases[1].services, 1);
+    let detail = db::alias_detail(&conn, None, "shared@x.test").unwrap();
+    assert_eq!(detail.services.len(), 3);
+    assert_eq!(db::list_messages(&conn, None, None, Some("shared@x.test"), 50).unwrap().len(), 3);
+
+    // Unsubscribed on day 10. Mail on day 11 is inside the grace period; day 20 is not.
+    conn.execute(
+        "INSERT INTO unsubscribes (domain, alias, status, detail, at) VALUES ('acme.com','shared@x.test','done','', ?)",
+        [10 * day],
+    )
+    .unwrap();
+    add(&conn, 5, "a@acme.com", "Acme", "shared@x.test", 11 * day);
+    assert_eq!(db::list_services(&conn, None, "acme").unwrap()[0].mail_after_unsubscribe, 0);
+    add(&conn, 6, "a@acme.com", "Acme", "shared@x.test", 20 * day);
+    add(&conn, 7, "a@acme.com", "Acme", "solo@x.test", 20 * day); // a different alias: not counted
+    assert_eq!(db::list_services(&conn, None, "acme").unwrap()[0].mail_after_unsubscribe, 1);
+    let pair = db::alias_detail(&conn, None, "shared@x.test").unwrap().services.into_iter().find(|p| p.domain == "acme.com").unwrap();
+    assert_eq!((pair.mail_after_unsubscribe, pair.unsubscribe_status.as_deref()), (1, Some("done")));
+}

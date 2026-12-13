@@ -107,14 +107,16 @@ struct Candidate {
     one_click: bool,
 }
 
-fn aliases_for(conn: &Connection, account_id: Option<i64>, t: &Target) -> Result<Vec<String>> {
-    if let Some(a) = &t.alias {
-        return Ok(vec![a.clone()]);
-    }
+/// Every (service, alias) pair a target covers.
+fn pairs_for(conn: &Connection, account_id: Option<i64>, t: &Target) -> Result<Vec<(String, String)>> {
+    t.check()?;
     let mut st = conn.prepare(
-        "SELECT DISTINCT alias FROM messages WHERE sender_domain=?1 AND (?2 IS NULL OR account_id=?2) ORDER BY alias",
+        "SELECT DISTINCT service, alias FROM messages \
+         WHERE (?1 IS NULL OR service=?1) AND (?2 IS NULL OR alias=?2) AND (?3 IS NULL OR account_id=?3) ORDER BY 1, 2",
     )?;
-    let v = st.query_map(params![t.domain, account_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let v = st
+        .query_map(params![t.domain, t.alias, account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(v)
 }
 
@@ -122,7 +124,7 @@ fn aliases_for(conn: &Connection, account_id: Option<i64>, t: &Target) -> Result
 fn candidate(conn: &Connection, account_id: Option<i64>, domain: &str, alias: &str) -> Result<Option<Candidate>> {
     let mut st = conn.prepare(
         "SELECT account_id, unsub_http, unsub_mailto, unsub_one_click FROM messages \
-         WHERE sender_domain=?1 AND alias=?2 AND (?3 IS NULL OR account_id=?3) \
+         WHERE service=?1 AND alias=?2 AND (?3 IS NULL OR account_id=?3) \
            AND (unsub_http IS NOT NULL OR unsub_mailto IS NOT NULL) \
          ORDER BY unsub_one_click DESC, date DESC LIMIT 1",
     )?;
@@ -175,10 +177,10 @@ pub fn unsubscribe(
 ) -> Result<Vec<UnsubscribeResult>> {
     let mut work = Vec::new();
     for t in targets {
-        for alias in aliases_for(conn, account_id, t)? {
-            work.push((t.domain.clone(), alias));
-        }
+        work.extend(pairs_for(conn, account_id, t)?);
     }
+    work.sort();
+    work.dedup();
     let total = work.len() as u64;
     let mut out = Vec::new();
     for (i, (domain, alias)) in work.into_iter().enumerate() {

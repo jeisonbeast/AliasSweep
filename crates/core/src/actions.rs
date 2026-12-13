@@ -22,7 +22,7 @@ struct Row {
 fn rows_for_target(conn: &Connection, account_id: Option<i64>, t: &Target) -> Result<Vec<Row>> {
     let mut st = conn.prepare(
         "SELECT m.id, m.account_id, f.name, m.uid FROM messages m JOIN folders f ON f.id=m.folder_id \
-         WHERE m.sender_domain=?1 AND (?2 IS NULL OR m.alias=?2) AND (?3 IS NULL OR m.account_id=?3)",
+         WHERE (?1 IS NULL OR m.service=?1) AND (?2 IS NULL OR m.alias=?2) AND (?3 IS NULL OR m.account_id=?3)",
     )?;
     let v = st
         .query_map(params![t.domain, t.alias, account_id], |r| {
@@ -86,6 +86,7 @@ pub fn delete(
 ) -> Result<u64> {
     let mut rows = Vec::new();
     for t in targets {
+        t.check()?;
         rows.extend(rows_for_target(conn, account_id, t)?);
     }
     for id in message_ids {
