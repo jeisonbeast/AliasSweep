@@ -3,6 +3,15 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.7.1-beta.2
+
+- Sort by "Oldest mail". Services and aliases can be listed by their oldest
+  email, so a clean-up can start with the mail that has been sitting longest.
+  In that order each row shows the date of its oldest email.
+- The emails under an alias can be shown oldest first or newest first.
+- "Most recent" is now called "Newest mail", to sit beside "Oldest mail".
+- The app remembers the sort order you chose, for the lists and for emails.
+
 ## 0.7.1-beta.1
 
 A review of the whole app: fixes first, then things that make a clean-up quicker.

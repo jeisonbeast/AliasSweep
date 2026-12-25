@@ -1,4 +1,21 @@
 const num = new Intl.NumberFormat();
+/** A small choice remembered between launches (sort order and the like). Storage can be unavailable; then the default stands. */
+export function remembered<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const v = localStorage.getItem("aliassweep." + key) as T | null;
+    return v && allowed.includes(v) ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+export function remember(key: string, value: string) {
+  try {
+    localStorage.setItem("aliassweep." + key, value);
+  } catch {
+    // Not being able to remember a sort order is harmless.
+  }
+}
+
 export const n = (v: number) => num.format(v);
 
 export const plural = (count: number, one: string, many = one + "s") =>

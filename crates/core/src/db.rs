@@ -505,7 +505,8 @@ pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -
            (SELECT COUNT(*) FROM unsubscribes u JOIN messages x ON x.service=u.domain AND x.alias=u.alias \
               WHERE u.domain=m.service AND u.status IN ('done','sent') AND x.date > u.at + ?3), \
            (SELECT COUNT(DISTINCT x.alias) FROM messages x JOIN sl_aliases s ON s.email=x.alias \
-              WHERE x.service=m.service AND s.enabled=1) \
+              WHERE x.service=m.service AND s.enabled=1), \
+           COALESCE(MIN(NULLIF(m.date, 0)), 0) \
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
            AND (?2='%%' OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 OR m.alias LIKE ?2 OR lower(m.from_name) LIKE ?2 \
@@ -522,6 +523,7 @@ pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -
                 messages: r.get(1)?,
                 aliases: r.get(2)?,
                 last_date: r.get(3)?,
+                first_date: r.get(10)?,
                 can_unsubscribe: r.get(4)?,
                 unsubscribed_aliases: r.get(5)?,
                 mark: r.get(7)?,
@@ -612,7 +614,8 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
         "SELECT m.alias, COUNT(DISTINCT m.dedup_key), COUNT(DISTINCT m.service), MAX(m.date), \
            (SELECT s.enabled FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
            (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
-           (SELECT k.mark FROM alias_marks k WHERE k.alias=m.alias) \
+           (SELECT k.mark FROM alias_marks k WHERE k.alias=m.alias), \
+           COALESCE(MIN(NULLIF(m.date, 0)), 0) \
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
            AND (?2='%%' OR m.alias LIKE ?2 OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 \
@@ -627,6 +630,7 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
                 messages: r.get(1)?,
                 services: r.get(2)?,
                 last_date: r.get(3)?,
+                first_date: r.get(7)?,
                 sl_enabled: r.get(4)?,
                 sl_note: r.get(5)?,
                 mark: r.get(6)?,
@@ -664,13 +668,16 @@ pub fn list_messages(
     service: Option<&str>,
     alias: Option<&str>,
     limit: i64,
+    oldest_first: bool,
 ) -> Result<Vec<MessageRow>> {
-    let mut st = conn.prepare(
+    // Oldest first leaves mail without a readable date (stored as 0) for the end.
+    let order = if oldest_first { "m.date = 0, m.date ASC" } else { "m.date DESC" };
+    let mut st = conn.prepare(&format!(
         "SELECT m.id, m.subject, m.from_name, m.from_addr, m.alias, m.date, f.name, m.seen \
          FROM messages m JOIN folders f ON f.id=m.folder_id \
          WHERE (?2 IS NULL OR m.service=?2) AND (?3 IS NULL OR m.alias=?3) AND (?1 IS NULL OR m.account_id=?1) \
-         GROUP BY m.dedup_key ORDER BY m.date DESC LIMIT ?4",
-    )?;
+         GROUP BY m.dedup_key ORDER BY {order} LIMIT ?4"
+    ))?;
     let rows = st
         .query_map(params![account_id, service, alias, limit], |r| {
             Ok(MessageRow {

@@ -201,9 +201,11 @@ async fn list_messages(
     account_id: Option<i64>,
     domain: Option<String>,
     alias: Option<String>,
+    oldest_first: Option<bool>,
 ) -> CmdResult<Vec<MessageRow>> {
     let path = state.db_path.clone();
-    run(move || db::list_messages(&db::connect(&path)?, account_id, domain.as_deref(), alias.as_deref(), 500)).await
+    let oldest = oldest_first.unwrap_or(false);
+    run(move || db::list_messages(&db::connect(&path)?, account_id, domain.as_deref(), alias.as_deref(), 500, oldest)).await
 }
 
 #[tauri::command]

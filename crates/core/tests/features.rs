@@ -85,6 +85,9 @@ fn marks_alias_view_and_still_mailing() {
     add(&conn, 2, "n@other.org", "Other", "shared@x.test", 10 * day);
     add(&conn, 3, "z@third.io", "Third", "shared@x.test", 10 * day);
     add(&conn, 4, "a@acme.com", "Acme", "solo@x.test", 10 * day);
+    // Older mail, and one email whose date couldn't be read (stored as 0).
+    add(&conn, 50, "a@acme.com", "Acme", "solo@x.test", 2 * day);
+    add(&conn, 51, "a@acme.com", "Acme", "solo@x.test", 0);
 
     db::set_mark(&conn, &["other.org".into()], Some("keep")).unwrap();
     db::set_mark(&conn, &["third.io".into()], Some("done")).unwrap();
@@ -98,6 +101,17 @@ fn marks_alias_view_and_still_mailing() {
     let aliases = db::list_aliases(&conn, None, "").unwrap();
     assert_eq!((aliases[0].alias.as_str(), aliases[0].services, aliases[0].messages), ("shared@x.test", 3, 3));
     assert_eq!(aliases[1].services, 1);
+    // The oldest email is known for each row, and undated mail doesn't count as oldest.
+    assert_eq!((aliases[1].first_date, aliases[1].last_date), (2 * day, 10 * day));
+    let acme = db::list_services(&conn, None, "").unwrap().into_iter().find(|s| s.domain == "acme.com").unwrap();
+    assert_eq!((acme.first_date, acme.last_date), (2 * day, 10 * day));
+    // Emails can be listed oldest first; undated ones go last either way.
+    let dates = |oldest| -> Vec<i64> {
+        db::list_messages(&conn, None, None, Some("solo@x.test"), 50, oldest).unwrap().iter().map(|m| m.date).collect()
+    };
+    assert_eq!(dates(false), vec![10 * day, 2 * day, 0]);
+    assert_eq!(dates(true), vec![2 * day, 10 * day, 0]);
+    assert_eq!(db::list_messages(&conn, None, None, Some("solo@x.test"), 1, true).unwrap()[0].date, 2 * day);
     let detail = db::alias_detail(&conn, None, "shared@x.test").unwrap();
     assert_eq!(detail.services.len(), 3);
     // An alias can be marked done, and cleared again.
@@ -106,7 +120,7 @@ fn marks_alias_view_and_still_mailing() {
     assert_eq!(db::alias_detail(&conn, None, "shared@x.test").unwrap().mark.as_deref(), Some("done"));
     db::set_alias_mark(&conn, &["shared@x.test".into()], None).unwrap();
     assert!(db::list_aliases(&conn, None, "").unwrap()[0].mark.is_none());
-    assert_eq!(db::list_messages(&conn, None, None, Some("shared@x.test"), 50).unwrap().len(), 3);
+    assert_eq!(db::list_messages(&conn, None, None, Some("shared@x.test"), 50, false).unwrap().len(), 3);
 
     // Unsubscribed on day 10. Mail on day 11 is inside the grace period; day 20 is not.
     conn.execute(

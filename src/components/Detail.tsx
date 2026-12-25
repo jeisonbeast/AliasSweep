@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { AliasDetail, Mark, MessageRow, Pair, ServiceDetail, Target } from "../lib/types";
-import { day, n, plural, splitAddress } from "../lib/format";
+import { day, n, plural, remember, remembered, splitAddress } from "../lib/format";
 import { Monogram } from "./Monogram";
 import { ChevronIcon, CopyIcon, TrashIcon } from "./Icons";
 
@@ -193,11 +193,17 @@ export function AliasDetailView(p: AliasProps) {
   );
 }
 
+const MESSAGE_ORDERS = ["newest", "oldest"] as const;
+type MessageOrder = (typeof MESSAGE_ORDERS)[number];
+
 /** The ledger: one row per alias (under a service) or per service (under an alias). */
 function PairList({ pairs, mode, actions, resetKey }: { pairs: Pair[]; mode: "alias" | "service"; actions: Actions; resetKey: string }) {
   const key = (x: Pair) => x.domain + "|" + x.alias;
   const [open, setOpen] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageRow[]>([]);
+  // Which end of the mail to list first. Remembered, so a clean-up can run oldest to newest throughout.
+  const [order, setOrder] = useState<MessageOrder>(() => remembered("sort.messages", MESSAGE_ORDERS, "newest"));
+  useEffect(() => remember("sort.messages", order), [order]);
   const current = pairs.find((x) => key(x) === open) ?? null;
 
   useEffect(() => setOpen(pairs.length === 1 ? key(pairs[0]) : null), [resetKey]);
@@ -205,17 +211,17 @@ function PairList({ pairs, mode, actions, resetKey }: { pairs: Pair[]; mode: "al
   useEffect(() => {
     let live = true;
     if (!current) return setMessages([]);
-    api.listMessages(actions.accountId, current.domain, current.alias)
+    api.listMessages(actions.accountId, current.domain, current.alias, order === "oldest")
       .then((m) => live && setMessages(m)).catch(() => live && setMessages([]));
     return () => { live = false; };
-  }, [open, actions.accountId, actions.version]);
+  }, [open, order, actions.accountId, actions.version]);
 
   const peak = Math.max(1, ...pairs.map((x) => x.messages));
   return (
     <ul className="ledger">
       {pairs.map((x) => (
         <PairRow key={key(x)} x={x} mode={mode} peak={peak} open={open === key(x)} actions={actions}
-          messages={open === key(x) ? messages : []}
+          messages={open === key(x) ? messages : []} order={order} onOrder={setOrder}
           onOpen={() => setOpen(open === key(x) ? null : key(x))} />
       ))}
     </ul>
@@ -229,10 +235,12 @@ interface RowProps {
   open: boolean;
   actions: Actions;
   messages: MessageRow[];
+  order: MessageOrder;
+  onOrder: (order: MessageOrder) => void;
   onOpen: () => void;
 }
 
-function PairRow({ x, mode, peak, open, actions: p, messages, onOpen }: RowProps) {
+function PairRow({ x, mode, peak, open, actions: p, messages, order, onOrder, onOpen }: RowProps) {
   const [local, host] = splitAddress(x.alias);
   const target: Target[] = [{ domain: x.domain, alias: x.alias }];
   const label = `${x.name} (${x.alias})`;
@@ -304,6 +312,14 @@ function PairRow({ x, mode, peak, open, actions: p, messages, onOpen }: RowProps
             onClick={() => p.onDelete(target, label, x.messages)}>Move to Trash</button>
         </div>
       </div>
+      {open && messages.length > 1 && (
+        <div className="msg-order">
+          <span>{order === "oldest" ? "Oldest first" : "Newest first"}</span>
+          <button className="link" onClick={() => onOrder(order === "oldest" ? "newest" : "oldest")}>
+            {order === "oldest" ? "Show newest first" : "Show oldest first"}
+          </button>
+        </div>
+      )}
       {open && (
         <ul className="messages">
           {messages.map((m) => (
@@ -315,7 +331,7 @@ function PairRow({ x, mode, peak, open, actions: p, messages, onOpen }: RowProps
             </li>
           ))}
           {x.messages > messages.length && messages.length > 0 && (
-            <li className="msg-more">Showing the newest {n(messages.length)} of {n(x.messages)}</li>
+            <li className="msg-more">Showing the {order} {n(messages.length)} of {n(x.messages)}</li>
           )}
         </ul>
       )}

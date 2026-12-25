@@ -1,14 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AliasSummary, Mark, ServiceSummary, Stats } from "../lib/types";
-import { day, n, plural, splitAddress } from "../lib/format";
+import { day, n, plural, splitAddress, remember, remembered } from "../lib/format";
 import { Monogram } from "./Monogram";
 import { SearchIcon } from "./Icons";
 
 export type View = "services" | "aliases";
 type ServiceFilter = "review" | "multi" | "unsub" | "still" | "keep" | "done" | "all";
 type AliasFilter = "review" | "multi" | "off" | "done" | "all";
-type ServiceSort = "mail" | "aliases" | "recent" | "name";
-type AliasSort = "services" | "mail" | "recent" | "name";
+const SERVICE_SORTS = ["mail", "aliases", "recent", "oldest", "name"] as const;
+const ALIAS_SORTS = ["services", "mail", "recent", "oldest", "name"] as const;
+type ServiceSort = (typeof SERVICE_SORTS)[number];
+type AliasSort = (typeof ALIAS_SORTS)[number];
+
+/** Oldest mail first; rows with no readable date go to the end. */
+const oldestFirst = (a: { firstDate: number }, b: { firstDate: number }) =>
+  (a.firstDate || Infinity) - (b.firstDate || Infinity);
 
 interface Props {
   view: View;
@@ -49,8 +55,11 @@ const ALIAS_FILTERS: [AliasFilter, string][] = [
 export function ListPane(p: Props) {
   const [sFilter, setSFilter] = useState<ServiceFilter>("review");
   const [aFilter, setAFilter] = useState<AliasFilter>("review");
-  const [sSort, setSSort] = useState<ServiceSort>("mail");
-  const [aSort, setASort] = useState<AliasSort>("services");
+  // The sort order is remembered, so the app opens the way it was left.
+  const [sSort, setSSort] = useState<ServiceSort>(() => remembered("sort.services", SERVICE_SORTS, "mail"));
+  const [aSort, setASort] = useState<AliasSort>(() => remembered("sort.aliases", ALIAS_SORTS, "services"));
+  useEffect(() => remember("sort.services", sSort), [sSort]);
+  useEffect(() => remember("sort.aliases", aSort), [aSort]);
   const [shown, setShown] = useState(PAGE);
   const searchRef = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<HTMLUListElement>(null);
@@ -96,6 +105,7 @@ export function ListPane(p: Props) {
       mail: (a, b) => b.messages - a.messages,
       aliases: (a, b) => b.aliases - a.aliases || b.messages - a.messages,
       recent: (a, b) => b.lastDate - a.lastDate,
+      oldest: (a, b) => oldestFirst(a, b) || b.messages - a.messages,
       name: (a, b) => a.name.localeCompare(b.name),
     };
     return p.services.filter(keep[sFilter]).sort(by[sSort]);
@@ -113,6 +123,7 @@ export function ListPane(p: Props) {
       services: (a, b) => b.services - a.services || b.messages - a.messages,
       mail: (a, b) => b.messages - a.messages,
       recent: (a, b) => b.lastDate - a.lastDate,
+      oldest: (a, b) => oldestFirst(a, b) || b.messages - a.messages,
       name: (a, b) => a.alias.localeCompare(b.alias),
     };
     return p.aliases.filter(keep[aFilter]).sort(by[aSort]);
@@ -162,7 +173,8 @@ export function ListPane(p: Props) {
               <select className="select" value={sSort} onChange={(e) => setSSort(e.target.value as ServiceSort)} aria-label="Sort by">
                 <option value="mail">Most mail</option>
                 <option value="aliases">Most aliases</option>
-                <option value="recent">Most recent</option>
+                <option value="recent">Newest mail</option>
+                <option value="oldest">Oldest mail</option>
                 <option value="name">Name</option>
               </select>
             </>
@@ -174,7 +186,8 @@ export function ListPane(p: Props) {
               <select className="select" value={aSort} onChange={(e) => setASort(e.target.value as AliasSort)} aria-label="Sort by">
                 <option value="services">Most services</option>
                 <option value="mail">Most mail</option>
-                <option value="recent">Most recent</option>
+                <option value="recent">Newest mail</option>
+                <option value="oldest">Oldest mail</option>
                 <option value="name">Name</option>
               </select>
             </>
@@ -216,7 +229,9 @@ export function ListPane(p: Props) {
                     {s.mark === "keep" && <span className="tag tag-done">Kept</span>}
                     {s.mark === "done" && <span className="tag tag-done">Done</span>}
                   </span>
-                  <span className="row-sub">{s.domain}, last {day(s.lastDate, true)}</span>
+                  <span className="row-sub">
+                    {s.domain}, {sSort === "oldest" && s.firstDate ? `oldest ${day(s.firstDate, true)}` : `last ${day(s.lastDate, true)}`}
+                  </span>
                 </span>
                 <Count value={s.messages} peak={peak} />
               </button>
@@ -242,7 +257,8 @@ export function ListPane(p: Props) {
                     {a.services > 1 && <span className="tag tag-alias">{a.services} services</span>}
                     {a.slEnabled === false && <span className="tag tag-off">Alias off</span>}
                     {a.mark === "done" && <span className="tag tag-done">Done</span>}
-                    {a.services === 1 ? "1 service, last " : "last "}{day(a.lastDate, true)}
+                    {a.services === 1 ? "1 service, " : ""}
+                    {aSort === "oldest" && a.firstDate ? `oldest ${day(a.firstDate, true)}` : `last ${day(a.lastDate, true)}`}
                   </span>
                 </span>
                 <Count value={a.messages} peak={peak} />

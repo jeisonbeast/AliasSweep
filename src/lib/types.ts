@@ -33,6 +33,8 @@ export interface ServiceSummary {
   messages: number;
   aliases: number;
   lastDate: number;
+  /** Date of the oldest email, 0 when unknown. */
+  firstDate: number;
   canUnsubscribe: boolean;
   unsubscribedAliases: number;
   mark: Mark;
@@ -85,6 +87,8 @@ export interface AliasSummary {
   messages: number;
   services: number;
   lastDate: number;
+  /** Date of the oldest email, 0 when unknown. */
+  firstDate: number;
   slEnabled: boolean | null;
   slNote: string | null;
 }

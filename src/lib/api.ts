@@ -29,8 +29,8 @@ export const api = {
     call<ServiceSummary[]>("list_services", { accountId, search }),
   serviceDetail: (accountId: number | null, domain: string) =>
     call<ServiceDetail>("service_detail", { accountId, domain }),
-  listMessages: (accountId: number | null, domain: string | null, alias: string | null) =>
-    call<MessageRow[]>("list_messages", { accountId, domain, alias }),
+  listMessages: (accountId: number | null, domain: string | null, alias: string | null, oldestFirst = false) =>
+    call<MessageRow[]>("list_messages", { accountId, domain, alias, oldestFirst }),
   listAliases: (accountId: number | null, search: string) =>
     call<AliasSummary[]>("list_aliases", { accountId, search }),
   aliasDetail: (accountId: number | null, alias: string) =>

@@ -43,6 +43,8 @@ pub struct ServiceSummary {
     pub messages: i64,
     pub aliases: i64,
     pub last_date: i64,
+    /// Date of the oldest email, or 0 when none has a readable date.
+    pub first_date: i64,
     pub can_unsubscribe: bool,
     pub unsubscribed_aliases: i64,
     /// "keep", "done" or nothing.
@@ -101,6 +103,8 @@ pub struct AliasSummary {
     pub messages: i64,
     pub services: i64,
     pub last_date: i64,
+    /// Date of the oldest email, or 0 when none has a readable date.
+    pub first_date: i64,
     pub sl_enabled: Option<bool>,
     pub sl_note: Option<String>,
 }

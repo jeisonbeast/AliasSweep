@@ -90,6 +90,9 @@ const wait = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 const hit = (p: Pair, t: Target) => (!t.domain || p.domain === t.domain) && (!t.alias || p.alias === t.alias);
 const sum = (list: Pair[]) => list.reduce((t, p) => t + p.messages, 0);
 
+/** The sample emails of a pair are three days apart, newest on its last date. */
+const firstDateOf = (p: Pair) => p.lastDate - (Math.min(p.messages, 40) - 1) * 3 * DAY;
+
 function messagesFor(p: Pair): MessageRow[] {
   const label = p.domain.split(".")[0];
   return Array.from({ length: Math.min(p.messages, 40) }, (_, k) => ({
@@ -168,6 +171,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       .map(([domain, list]) => ({
         domain, name: nameOf(domain), messages: sum(list), aliases: list.length,
         lastDate: Math.max(...list.map((p) => p.lastDate)),
+        firstDate: Math.min(...list.map(firstDateOf)),
         canUnsubscribe: list.some((p) => p.canUnsubscribe),
         unsubscribedAliases: list.filter((p) => p.unsubscribedAt).length,
         mark: marks.get(domain) ?? null,
@@ -193,6 +197,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       .map(([alias, list]) => ({
         alias, mark: aliasDone.has(alias) ? "done" as const : null,
         messages: sum(list), services: list.length, lastDate: Math.max(...list.map((p) => p.lastDate)),
+        firstDate: Math.min(...list.map(firstDateOf)),
         slEnabled: list[0].slEnabled, slNote: list[0].slNote,
       }))
       .sort((a, b) => b.services - a.services || b.messages - a.messages);
@@ -205,8 +210,9 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       services: list.map((p) => ({ ...p, name: nameOf(p.domain) })),
     };
   },
-  list_messages: async ({ domain, alias }): Promise<MessageRow[]> =>
-    pairs.filter((p) => hit(p, { domain, alias })).flatMap(messagesFor).sort((a, b) => b.date - a.date),
+  list_messages: async ({ domain, alias, oldestFirst }): Promise<MessageRow[]> =>
+    pairs.filter((p) => hit(p, { domain, alias })).flatMap(messagesFor)
+      .sort((a, b) => (oldestFirst ? a.date - b.date : b.date - a.date)),
   delete_mail: async ({ targets, messageIds, taskId }) => {
     for (let i = 0; i < 10; i++) {
       await wait(250);
@@ -282,7 +288,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   cancel_task: async ({ taskId }) => { stopped.add(taskId); },
   set_pending: async () => undefined,
   quit: async () => undefined,
-  app_version: async () => "0.7.1-beta.1",
+  app_version: async () => "0.7.1-beta.2",
   // Set ?update in the address bar to preview the update card with notes.
   check_update: async () => (location.search.includes("update")
     ? { version: "0.8.0", notes: "- Stop button for the task in progress.\n- A scan shows which folder it is on, so there is\n  always something to see.\n- Tidier sidebar footer." }
