@@ -1,6 +1,6 @@
 [package]
 name = "aliassweep"
-version = "0.8.0-beta.3"
+version = "0.8.0-beta.4"
 edition = "2021"
 license = "MIT"
 description = "Sort mail by service and alias, then unsubscribe and delete in bulk. Local only."

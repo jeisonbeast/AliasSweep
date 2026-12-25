@@ -66,8 +66,19 @@ function leftOver(): Spec[] {
  * lane. Checking addresses for breaches takes hours and touches no mail, so it
  * has a lane of its own and never holds up a move to Trash.
  */
-type Lane = "main" | "background";
-const laneOf = (s: Spec): Lane => (s.do === "breachCheck" ? "background" : "main");
+type Lane = "main" | "background" | "aliases";
+type Side = Exclude<Lane, "main">;
+const SIDES: Side[] = ["aliases", "background"];
+/**
+ * Which lane a task belongs in. Work that only talks to an alias service
+ * (switching aliases off, describing or deleting them) doesn't touch the
+ * mailbox, so it doesn't wait behind a long move to Trash, and the other way
+ * round. If it also moves mail, it stays with the mail work.
+ */
+const laneOf = (s: Spec): Lane =>
+  s.do === "breachCheck" ? "background"
+    : s.do === "describe" || ((s.do === "aliasesOff" || s.do === "deleteAliases") && !s.alsoDelete) ? "aliases"
+      : "main";
 
 /** A task waiting its turn or running. */
 interface Job {
@@ -126,11 +137,25 @@ export default function App() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [jobs, setJobs] = useState<{
     current: string | null; startedAt: number; stopping: boolean; waiting: { id: number; label: string }[];
-    background: { label: string; stopping: boolean } | null;
-  }>({ current: null, startedAt: 0, stopping: false, waiting: [], background: null });
-  const bgQueue = useRef<Job[]>([]);
-  const bgRunning = useRef<Job | null>(null);
-  const [bgProgress, setBgProgress] = useState<Progress | null>(null);
+    /** Tasks running in the other lanes, alongside the main one. */
+    others: { lane: Side; label: string; stopping: boolean }[];
+  }>({ current: null, startedAt: 0, stopping: false, waiting: [], others: [] });
+  const side = useRef<Record<Side, { queue: Job[]; running: Job | null }>>({
+    background: { queue: [], running: null }, aliases: { queue: [], running: null },
+  });
+  const [sideProgress, setSideProgress] = useState<Record<Side, Progress | null>>({ background: null, aliases: null });
+  /** The running task and the waiting line of a lane, by name. */
+  const slotOf = (lane: Lane) => (lane === "main" ? running.current : side.current[lane].running);
+  const setSlot = (lane: Lane, job: Job | null) => {
+    if (lane === "main") running.current = job; else side.current[lane].running = job;
+  };
+  const lineOf = (lane: Lane) => (lane === "main" ? queue.current : side.current[lane].queue);
+  const setLine = (lane: Lane, list: Job[]) => {
+    if (lane === "main") queue.current = list; else side.current[lane].queue = list;
+  };
+  const setLaneProgress = (lane: Lane, p: Progress | null) => {
+    if (lane === "main") setProgress(p); else setSideProgress((prev) => ({ ...prev, [lane]: p }));
+  };
   const [lastResults, setLastResults] = useState<UnsubscribeResult[] | null>(null);
   const queue = useRef<Job[]>([]);
   const running = useRef<Job | null>(null);
@@ -204,7 +229,10 @@ export default function App() {
     let last = "";
     return onProgress((p) => {
       // Breach checks report to their own line; everything else to the main one.
-      if (p.phase === "breaches") setBgProgress(p); else setProgress(p);
+      // Each lane has its own line. Breach checks have a lane to themselves; the alias
+      // service's counts go to the alias lane when that is what's running there.
+      const aliasWork = ["switch", "describe", "aliasDelete"].includes(p.phase) && side.current.aliases.running;
+      setLaneProgress(p.phase === "breaches" ? "background" : aliasWork ? "aliases" : "main", p);
       // Log folder changes and finished counts, not every tick.
       const line = p.phase === "folder" ? `folder ${p.done + 1}/${p.total}: ${p.folder}`
         : p.total > 0 && (p.done === 0 || p.done === p.total) ? `${p.phase} ${p.done}/${p.total} ${p.folder}` : "";
@@ -284,15 +312,16 @@ export default function App() {
   // Tasks left from last time stay on record until the user decides about them.
   const leftover = useRef<Spec[]>(leftOver());
   const publishJobs = useCallback(() => {
-    const all = [running.current, ...queue.current, bgRunning.current, ...bgQueue.current];
+    const sides = SIDES.map((lane) => ({ lane, ...side.current[lane] }));
+    const all = [running.current, ...queue.current, ...sides.flatMap((s) => [s.running, ...s.queue])];
     const live = all.flatMap((j) => (j?.spec ? [j.spec] : []));
     remember("queue", JSON.stringify([...leftover.current, ...live]));
     setJobs({
       current: running.current?.label ?? null,
       startedAt: running.current?.startedAt ?? 0,
       stopping: !!running.current?.stopping,
-      waiting: [...queue.current, ...bgQueue.current].map((j) => ({ id: j.id, label: j.label })),
-      background: bgRunning.current ? { label: bgRunning.current.label, stopping: !!bgRunning.current.stopping } : null,
+      waiting: [...queue.current, ...sides.flatMap((s) => s.queue)].map((j) => ({ id: j.id, label: j.label })),
+      others: sides.flatMap((s) => (s.running ? [{ lane: s.lane, label: s.running.label, stopping: !!s.running.stopping }] : [])),
     });
     api.setPending(all.filter(Boolean).length).catch(() => {});
   }, []);
@@ -302,20 +331,17 @@ export default function App() {
   reload.current = loadList;
 
   const pump = useCallback(async (lane: Lane = "main") => {
-    const slot = lane === "background" ? bgRunning : running;
-    const line = lane === "background" ? bgQueue : queue;
-    const clear = lane === "background" ? setBgProgress : setProgress;
-    if (slot.current) return;
-    const job = line.current.shift();
+    if (slotOf(lane)) return;
+    const job = lineOf(lane).shift();
     if (!job) return publishJobs();
-    slot.current = job;
+    setSlot(lane, job);
     job.startedAt = Date.now();
     record(`START ${job.label}`);
-    clear(null);
+    setLaneProgress(lane, null);
     publishJobs();
     const abandoned = new Promise<void>((resolve) => { job.abandon = resolve; });
     const ran = job
-      .run((label) => { if (slot.current === job) { job.label = label; publishJobs(); } }, job.id)
+      .run((label) => { if (slotOf(lane) === job) { job.label = label; publishJobs(); } }, job.id)
       .catch((e) => {
         if (errorText(e) === "Stopped.") notify("Stopped. What was already done stays done.");
         else notify(errorText(e), true);
@@ -324,8 +350,8 @@ export default function App() {
     // come back, `abandoned` lets the queue carry on without it.
     await Promise.race([ran, abandoned]);
     record(`END ${job.label} after ${Math.round((Date.now() - (job.startedAt ?? Date.now())) / 1000)}s${job.stopping ? " (stopped)" : ""}`);
-    slot.current = null;
-    clear(null);
+    setSlot(lane, null);
+    setLaneProgress(lane, null);
     job.finished();
     await reload.current().catch(() => {});
     publishJobs();
@@ -334,14 +360,13 @@ export default function App() {
 
   /** Stops the task in progress. If it doesn't come back promptly, the next task starts anyway. */
   const stopRunning = (lane: Lane = "main") => {
-    const slot = lane === "background" ? bgRunning : running;
-    const job = slot.current;
+    const job = slotOf(lane);
     if (!job || job.stopping) return;
     job.stopping = true;
     publishJobs();
     api.cancelTask(job.id).catch(() => {});
     window.setTimeout(() => {
-      if (slot.current !== job) return;
+      if (slotOf(lane) !== job) return;
       job.abandon?.();
       notify("That task was slow to stop, so the next one has started. The stuck one gives up by itself within two minutes.");
     }, 6000);
@@ -357,19 +382,18 @@ export default function App() {
   ) =>
     new Promise<void>((finished) => {
       const lane: Lane = spec ? laneOf(spec) : "main";
-      const line = lane === "background" ? bgQueue : queue;
-      const slot = lane === "background" ? bgRunning : running;
-      const all = [...line.current, ...(slot.current ? [slot.current] : [])];
+      const active = slotOf(lane);
+      const all = [...lineOf(lane), ...(active ? [active] : [])];
       if (kind && all.some((j) => j.kind === kind)) return finished();
-      line.current.push({ id: nextJobId.current++, label, lane, kind, spec, run: task, finished });
+      lineOf(lane).push({ id: nextJobId.current++, label, lane, kind, spec, run: task, finished });
       publishJobs();
       pump(lane);
     });
 
   const cancelWaiting = (id: number | null) => {
-    const drop = [...queue.current, ...bgQueue.current].filter((j) => id === null || j.id === id);
-    queue.current = queue.current.filter((j) => !drop.includes(j));
-    bgQueue.current = bgQueue.current.filter((j) => !drop.includes(j));
+    const lanes: Lane[] = ["main", ...SIDES];
+    const drop = lanes.flatMap(lineOf).filter((j) => id === null || j.id === id);
+    lanes.forEach((lane) => setLine(lane, lineOf(lane).filter((j) => !drop.includes(j))));
     drop.forEach((j) => j.finished());
     publishJobs();
   };
@@ -547,17 +571,52 @@ export default function App() {
     setChecked(new Set());
     // Asking for the full breach check twice would only queue the same work again.
     const once = s.do === "breachCheck" && !s.emails ? "breaches-all" : undefined;
+    // Switching aliases off shows at once; the task then makes it so, one alias at a time.
+    if (s.do === "aliasesOff") showAliasState(s.targets, false);
     return work(specLabel(s), (say, taskId) => perform(s, say, taskId), once, s);
   };
 
-  const toggleAlias = (alias: string, enable: boolean) =>
-    work(enable ? `Turning on ${alias}` : `Turning off ${alias}`, async () => {
+  /**
+   * Shows aliases as on or off straight away, before the alias service has
+   * answered. The lists are read again when the work is done, which confirms
+   * it or puts back what really is.
+   */
+  const showAliasState = (targets: Target[], enabled: boolean) => {
+    const hit = (alias: string, domain?: string) =>
+      targets.some((t) => (!t.alias || t.alias === alias) && (!t.domain || t.domain === domain));
+    // In the alias lists only the alias is known, so only whole-alias targets apply there.
+    const whole = (a: AliasSummary) => (a.slEnabled !== null && targets.some((t) => !t.domain && t.alias === a.alias) ? { ...a, slEnabled: enabled } : a);
+    setAliases((list) => list.map(whole));
+    setUnused((list) => list.map(whole));
+    const pair = (x: Pair) => (x.slEnabled !== null && hit(x.alias, x.domain) ? { ...x, slEnabled: enabled } : x);
+    setServiceDetail((d) => d && { ...d, aliases: d.aliases.map(pair) });
+    setAliasDetail((d) => d && {
+      ...d, services: d.services.map(pair),
+      slEnabled: d.slEnabled !== null && targets.some((t) => t.alias === d.alias && (!t.domain || d.services.length === 1)) ? enabled : d.slEnabled,
+    });
+    if (!enabled) setServices((list) => list.map((s) => (targets.some((t) => !t.alias && t.domain === s.domain) ? { ...s, aliasesOn: 0 } : s)));
+  };
+
+  /** One alias, on or off: a single quick request, so it doesn't wait in line behind long tasks. */
+  const toggleAlias = async (alias: string, enable: boolean) => {
+    showAliasState([{ alias }], enable);
+    record(`${enable ? "turn on" : "turn off"} ${alias}`);
+    try {
       const state = await api.slSetAlias(alias, enable);
       notify(state ? `${alias} is on again.` : `${alias} is off. It won't receive mail.`);
-    });
+    } catch (e) {
+      notify(errorText(e), true);
+    }
+    await loadList().catch(() => {});
+  };
 
-  const blockSender = (pair: Pair, block: boolean) =>
-    work(block ? `Blocking ${pair.name}` : `Unblocking ${pair.name}`, async () => {
+  /** Blocks or unblocks one sender: also a single quick request, shown at once. */
+  const blockSender = async (pair: Pair, block: boolean) => {
+    const flip = (x: Pair) => (x.domain === pair.domain && x.alias === pair.alias ? { ...x, senderBlocked: block } : x);
+    setServiceDetail((d) => d && { ...d, aliases: d.aliases.map(flip) });
+    setAliasDetail((d) => d && { ...d, services: d.services.map(flip) });
+    record(`${block ? "block" : "unblock"} ${pair.domain} on ${pair.alias}`);
+    try {
       await api.slBlockSender(pair.domain, pair.alias, block);
       const everywhere = pair.aliasService === "addy";
       notify(block
@@ -567,7 +626,11 @@ export default function App() {
         : everywhere
           ? `${pair.name} is off your addy.io blocklist.`
           : `${pair.name} can write to ${pair.alias} again.`);
-    });
+    } catch (e) {
+      notify(errorText(e), true);
+    }
+    await loadList().catch(() => {});
+  };
 
   const refreshAliases = (id: number) =>
     work("Reading your aliases", async (_say, taskId) => {
@@ -743,8 +806,8 @@ export default function App() {
     <div className="app">
       <Sidebar accounts={accounts} instances={instances} selected={accountId} busy={busy} progress={progress}
         startedAt={jobs.startedAt} stopping={jobs.stopping} onStop={() => stopRunning("main")}
-        background={jobs.background && { ...jobs.background, progress: bgProgress }}
-        onStopBackground={() => stopRunning("background")}
+        others={jobs.others.map((o) => ({ ...o, progress: sideProgress[o.lane] }))}
+        onStopOther={(lane) => stopRunning(lane)}
         waiting={jobs.waiting} onCancelWaiting={cancelWaiting} onSettings={() => setDialog({ kind: "settings" })}
         scanQueued={!!busy && (busy.startsWith("Scanning") || busy === "Checking for new mail")}
         hasResults={!!lastResults} onShowResults={() => lastResults && setDialog({ kind: "results", results: lastResults })}
@@ -948,7 +1011,7 @@ export default function App() {
           }} />
       )}
       {dialog?.kind === "quit" && (
-        <ConfirmQuit tasks={jobs.waiting.length + (busy ? 1 : 0) + (jobs.background ? 1 : 0)} onClose={() => setDialog(null)} onQuit={() => api.quit()} />
+        <ConfirmQuit tasks={jobs.waiting.length + (busy ? 1 : 0) + jobs.others.length} onClose={() => setDialog(null)} onQuit={() => api.quit()} />
       )}
       {dialog?.kind === "settings" && (
         <SettingsDialog settings={settings} version={appVersion} onClose={() => setDialog(null)} onChange={changeSetting}

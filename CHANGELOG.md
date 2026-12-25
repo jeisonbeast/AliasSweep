@@ -3,6 +3,17 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.8.0-beta.4
+
+- Turning an alias off or on shows straight away. Before, the change waited in
+  line behind whatever else was running (a long move to Trash, say) and the
+  screen only caught up when that finished. The same goes for blocking a
+  sender.
+- Switching off, describing or deleting many aliases now runs alongside mail
+  tasks instead of behind them, with its own line and Stop button. The rows
+  show as off at once, and the list is read again when the work is done, so
+  anything the alias service refused is put back.
+
 ## 0.8.0-beta.3
 
 Moving mail to Trash no longer sits there without a word.
