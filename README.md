@@ -76,6 +76,12 @@ It runs on your own computer. macOS, Windows and Linux.
   it offers to carry on next time.
 - **Exports your list.** One CSV line per service and alias: a record of which
   address you gave to which company.
+- **Tells you when an alias leaks.** If someone new starts writing to an alias
+  that was already in use, the next scan flags it.
+- **Knows who was breached.** With the public list from
+  [Have I Been Pwned](https://haveibeenpwned.com/), services that had a data
+  breach are marked, with what was exposed and when. Add your own HIBP API key
+  and it checks each of your addresses too, at the pace your plan allows.
 - **Works with any IMAP mailbox.** Proton Mail (through Bridge), Gmail, iCloud,
   Fastmail, your own server.
 - **Updates itself.** When a new version is published here, the app offers to
@@ -96,7 +102,10 @@ I wrote this for my own mail, so it is built the way I would want it:
 
 What the app does talk to: your mail server, a sender's unsubscribe address when
 you tell it to unsubscribe, SimpleLogin or addy.io if you link them, and GitHub once at
-launch to see if there is a newer version.
+launch to see if there is a newer version. If you turn on Have I Been Pwned, it
+downloads their public breach list (nothing about you is sent for that), and,
+only if you add your own API key and ask it to, sends your addresses to them one
+at a time to check.
 
 ## Install
 

@@ -3,6 +3,22 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.8.0-beta.2
+
+- Leak alerts. After each check for new mail, an alias that was already in use
+  and now hears from a sender it never heard from before is flagged. A message
+  says so, the Aliases list has a "New senders" view, and the alias's page
+  names the sender, with a Dismiss button. The first scan after this update
+  only takes stock; alerts start from the scan after that.
+- Have I Been Pwned, part one, no key needed: download the public list of
+  breaches and services that had one are marked "Breached", with the date, how
+  many accounts and what was exposed. Nothing about you is sent.
+- Have I Been Pwned, part two, with your own API key: check every address for
+  breaches. It reads your plan's rate (10 a minute on Core 1) and keeps to it,
+  runs as a task you can stop, and carries on after a restart. Addresses found
+  are tagged and listed under "In a breach". One alias or a selection can be
+  checked on its own. The key is kept in your system keychain.
+
 ## 0.8.0-beta.1
 
 New

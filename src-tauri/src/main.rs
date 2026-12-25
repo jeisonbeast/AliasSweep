@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use aliassweep_core::model::*;
-use aliassweep_core::{actions, db, export, reader, simplelogin, sync, unsubscribe as unsub};
+use aliassweep_core::{actions, db, export, hibp, leaks, reader, simplelogin, sync, unsubscribe as unsub};
 use std::path::PathBuf;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -492,6 +492,120 @@ async fn sl_delete_aliases(
     .await
 }
 
+// ---------- leaked aliases and breaches ----------
+
+/// Clears the "new sender" alerts on these aliases.
+#[tauri::command]
+async fn dismiss_leaks(state: State<'_, AppState>, aliases: Vec<String>) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || leaks::dismiss(&db::connect(&path)?, &aliases)).await
+}
+
+/// The Have I Been Pwned key lives in the system keychain, like every other secret.
+fn hibp_key() -> aliassweep_core::Result<String> {
+    secret_entry("hibp", 0)?
+        .get_password()
+        .map_err(|_| aliassweep_core::Error::msg("Add your Have I Been Pwned API key first."))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HibpInfo {
+    #[serde(flatten)]
+    status: hibp::Status,
+    has_key: bool,
+    /// The plan's name and searches per minute, as last read from the service.
+    plan: Option<String>,
+    rpm: Option<u32>,
+}
+
+#[tauri::command]
+async fn hibp_status(state: State<'_, AppState>) -> CmdResult<HibpInfo> {
+    let path = state.db_path.clone();
+    run(move || {
+        let conn = db::connect(&path)?;
+        let has_key = hibp_key().is_ok();
+        Ok(HibpInfo {
+            status: hibp::status(&conn)?,
+            has_key,
+            plan: db::get_setting(&conn, "hibp_plan")?.filter(|p| has_key && !p.is_empty()),
+            rpm: db::get_setting(&conn, "hibp_rpm")?.and_then(|v| v.parse().ok()).filter(|_| has_key),
+        })
+    })
+    .await
+}
+
+/// Checks the key with the service, then keeps it.
+#[tauri::command]
+async fn hibp_save_key(state: State<'_, AppState>, key: String) -> CmdResult<hibp::Plan> {
+    let path = state.db_path.clone();
+    run(move || {
+        let key = key.trim().to_string();
+        if key.is_empty() {
+            return Err(aliassweep_core::Error::msg("Paste your Have I Been Pwned API key."));
+        }
+        let plan = hibp::plan(hibp::API, &key)?;
+        set_secret("hibp", 0, &key)?;
+        let conn = db::connect(&path)?;
+        db::set_setting(&conn, "hibp_plan", &plan.name)?;
+        db::set_setting(&conn, "hibp_rpm", &plan.rpm.to_string())?;
+        Ok(plan)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn hibp_forget_key(state: State<'_, AppState>) -> CmdResult<()> {
+    let path = state.db_path.clone();
+    run(move || {
+        forget_secret("hibp", 0);
+        let conn = db::connect(&path)?;
+        db::set_setting(&conn, "hibp_plan", "")?;
+        db::set_setting(&conn, "hibp_rpm", "")?;
+        Ok(())
+    })
+    .await
+}
+
+/// Downloads the public list of breaches. Nothing about the user is sent.
+#[tauri::command]
+async fn hibp_refresh(state: State<'_, AppState>) -> CmdResult<u64> {
+    let path = state.db_path.clone();
+    run(move || hibp::refresh_catalog(&mut db::connect(&path)?, hibp::API)).await
+}
+
+/// Asks about the given addresses, or every known one, at the plan's pace.
+#[tauri::command]
+async fn hibp_check(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    emails: Option<Vec<String>>,
+    force: Option<bool>,
+    task_id: Option<u64>,
+) -> CmdResult<hibp::CheckResult> {
+    let path = state.db_path.clone();
+    let stop = stopper(&state, task_id);
+    run(move || {
+        let key = hibp_key()?;
+        hibp::check_addresses(
+            &mut db::connect(&path)?,
+            hibp::API,
+            &key,
+            emails.as_deref(),
+            force.unwrap_or(false),
+            None,
+            &|done, total| {
+                let _ = app.emit(
+                    "progress",
+                    Progress { account_id: 0, phase: "breaches".into(), folder: String::new(), done, total },
+                );
+            },
+            &stop,
+        )
+    })
+    .await
+}
+
 // ---------- updates from GitHub releases ----------
 
 #[derive(serde::Serialize)]
@@ -732,6 +846,12 @@ fn main() {
             sl_set_aliases,
             list_aliases,
             list_unused_aliases,
+            dismiss_leaks,
+            hibp_status,
+            hibp_save_key,
+            hibp_forget_key,
+            hibp_refresh,
+            hibp_check,
             sl_delete_aliases,
             preview_delete,
             read_message,

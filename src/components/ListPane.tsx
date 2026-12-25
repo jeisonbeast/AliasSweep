@@ -5,8 +5,8 @@ import { Monogram } from "./Monogram";
 import { SearchIcon } from "./Icons";
 
 export type View = "services" | "aliases";
-type ServiceFilter = "review" | "multi" | "unsub" | "still" | "keep" | "done" | "all";
-type AliasFilter = "review" | "multi" | "off" | "unused" | "done" | "all";
+type ServiceFilter = "review" | "multi" | "unsub" | "still" | "breached" | "keep" | "done" | "all";
+type AliasFilter = "review" | "leaks" | "breached" | "multi" | "off" | "unused" | "done" | "all";
 const SERVICE_SORTS = ["mail", "space", "aliases", "recent", "oldest", "name"] as const;
 const ALIAS_SORTS = ["services", "mail", "space", "recent", "oldest", "name"] as const;
 type ServiceSort = (typeof SERVICE_SORTS)[number];
@@ -44,6 +44,11 @@ interface Props {
   onMergeChecked: () => void;
   /** How many emails the checked items hold; with none, mail actions are left out. */
   checkedEmails: number;
+  /** Set to show a particular alias list (the toast after a scan uses it). A new `n` asks again. */
+  jump: { filter: "leaks"; n: number } | null;
+  /** Whether addresses can be checked for breaches, and the action for the checked ones. */
+  canCheckBreaches: boolean;
+  onCheckBreachesChecked: () => void;
   /** How many of the checked aliases can be deleted at their alias service, and the action. */
   deletable: number;
   onDeleteAliasesChecked: () => void;
@@ -55,11 +60,11 @@ const PAGE = 150;
 
 const SERVICE_FILTERS: [ServiceFilter, string][] = [
   ["review", "To review"], ["multi", "Several aliases"], ["unsub", "Can unsubscribe"],
-  ["still", "Still mailing"], ["keep", "Kept"], ["done", "Done"], ["all", "Everything"],
+  ["still", "Still mailing"], ["breached", "Had a breach"], ["keep", "Kept"], ["done", "Done"], ["all", "Everything"],
 ];
 const ALIAS_FILTERS: [AliasFilter, string][] = [
-  ["review", "To review"], ["multi", "Several services"], ["off", "Switched off"], ["unused", "No mail"],
-  ["done", "Done"], ["all", "Everything"],
+  ["review", "To review"], ["leaks", "New senders"], ["breached", "In a breach"], ["multi", "Several services"],
+  ["off", "Switched off"], ["unused", "No mail"], ["done", "Done"], ["all", "Everything"],
 ];
 
 export function ListPane(p: Props) {
@@ -71,6 +76,7 @@ export function ListPane(p: Props) {
   useEffect(() => remember("sort.services", sSort), [sSort]);
   useEffect(() => remember("sort.aliases", aSort), [aSort]);
   const [shown, setShown] = useState(PAGE);
+  useEffect(() => { if (p.jump) setAFilter(p.jump.filter); }, [p.jump?.n]);
   const searchRef = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<HTMLUListElement>(null);
   // The newest list and selection, for the keyboard handler below.
@@ -107,6 +113,7 @@ export function ListPane(p: Props) {
       multi: (s) => s.aliases > 1 && !s.mark,
       unsub: (s) => s.canUnsubscribe && s.unsubscribedAliases < s.aliases && !s.mark,
       still: (s) => s.mailAfterUnsubscribe > 0,
+      breached: (s) => s.breaches > 0,
       keep: (s) => s.mark === "keep",
       done: (s) => s.mark === "done",
       all: () => true,
@@ -125,6 +132,8 @@ export function ListPane(p: Props) {
   const aliasRows = useMemo(() => {
     const keep: Record<AliasFilter, (a: AliasSummary) => boolean> = {
       review: (a) => !a.mark,
+      leaks: (a) => a.alerts > 0,
+      breached: (a) => a.breaches > 0,
       multi: (a) => a.services > 1 && !a.mark,
       off: (a) => a.slEnabled === false,
       unused: () => true,
@@ -143,7 +152,7 @@ export function ListPane(p: Props) {
       name: (a, b) => a.alias.localeCompare(b.alias),
     };
     // "Done" and "Switched off" are about the alias itself, so they include aliases with no mail.
-    const pool = aFilter === "done" || aFilter === "off" ? [...p.aliases, ...p.unused] : p.aliases;
+    const pool = aFilter === "done" || aFilter === "off" || aFilter === "breached" ? [...p.aliases, ...p.unused] : p.aliases;
     return pool.filter(keep[aFilter]).sort(by[aSort]);
   }, [p.aliases, p.unused, aFilter, aSort]);
 
@@ -168,6 +177,7 @@ export function ListPane(p: Props) {
   const allChecked = total > 0 && keys.every((k) => p.checked.has(k));
   const peak = Math.max(1, ...(isServices ? serviceRows : aliasRows).map((r) => r.messages));
   const still = p.services.filter((s) => s.mailAfterUnsubscribe > 0).length;
+  const leaking = p.aliases.filter((a) => a.alerts > 0).length;
   const unit = isServices ? "service" : "alias";
 
   return (
@@ -181,7 +191,10 @@ export function ListPane(p: Props) {
         <div className="list-tools">
           <div className="segmented" role="group" aria-label="Group by">
             <button className={isServices ? "is-on" : ""} onClick={() => p.onView("services")}>Services</button>
-            <button className={!isServices ? "is-on" : ""} onClick={() => p.onView("aliases")}>Aliases</button>
+            <button className={!isServices ? "is-on" : ""} onClick={() => p.onView("aliases")}
+              title={leaking ? `${plural(leaking, "alias has", "aliases have")} a new sender. Choose "New senders" to see them.` : undefined}>
+              Aliases{leaking > 0 && <span className="dot" aria-label={`${leaking} with a new sender`} />}
+            </button>
           </div>
           {isServices ? (
             <>
@@ -254,6 +267,7 @@ export function ListPane(p: Props) {
                     {s.mailAfterUnsubscribe > 0
                       ? <span className="tag tag-warn">Still mailing</span>
                       : done && <span className="tag tag-done">Unsubscribed</span>}
+                    {s.breaches > 0 && <span className="tag tag-breach" title="This service had a data breach">Breached</span>}
                     {s.mark === "keep" && <span className="tag tag-done">Kept</span>}
                     {s.mark === "done" && <span className="tag tag-done">Done</span>}
                   </span>
@@ -283,6 +297,12 @@ export function ListPane(p: Props) {
                   </span>
                   <span className="row-sub">
                     {a.slNote && <span className="row-note">{a.slNote}</span>}
+                    {a.alerts > 0 && <span className="tag tag-warn" title="A new sender started writing to this alias">New sender</span>}
+                    {a.breaches > 0 && (
+                      <span className="tag tag-breach" title="This address was found in a data breach">
+                        {a.breaches === 1 ? "In a breach" : `In ${a.breaches} breaches`}
+                      </span>
+                    )}
                     {a.services > 1 && <span className="tag tag-alias">{a.services} services</span>}
                     {a.slEnabled === false && <span className="tag tag-off">Alias off</span>}
                     {a.mark === "done" && <span className="tag tag-done">Done</span>}
@@ -317,6 +337,12 @@ export function ListPane(p: Props) {
                 ? p.linked
                   ? "Every alias your alias services list has mail here. Refresh the alias list under Alias services if that seems out of date."
                   : "Link SimpleLogin or addy.io in the sidebar to see aliases that never receive mail."
+              : !isServices && aFilter === "leaks"
+                ? "No alias has picked up a new sender. After each check for new mail, any that did are listed here."
+              : aFilter === "breached" && !isServices
+                ? "No address has been found in a breach. Add a Have I Been Pwned key in the sidebar to check them."
+              : isServices && sFilter === "breached"
+                ? "None of these services is on the breach list. Download the list under Have I Been Pwned in the sidebar."
               : !isServices && aFilter === "review" && p.aliases.length
                 ? "Nothing left to review. Every alias is marked done."
               : !isServices && aFilter !== "all" && aFilter !== "review"
@@ -348,6 +374,10 @@ export function ListPane(p: Props) {
             )}
             {p.checkedEmails > 0 && <button className="btn btn-small btn-danger" onClick={p.onDeleteChecked}>Move to Trash</button>}
             {!isServices && <button className="btn btn-small" onClick={() => p.onMarkChecked("done")}>Done</button>}
+            {!isServices && p.canCheckBreaches && (
+              <button className="btn btn-small" onClick={p.onCheckBreachesChecked}
+                title="Ask Have I Been Pwned whether these addresses appear in a known breach">Check for breaches</button>
+            )}
             {!isServices && p.deletable > 0 && (
               <button className="btn btn-small btn-danger" onClick={p.onDeleteAliasesChecked}
                 title="Delete these aliases at your alias service. They stop receiving mail for good.">

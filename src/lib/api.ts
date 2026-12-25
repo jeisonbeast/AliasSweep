@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { listeners, mock } from "./mock";
 import type {
+  CheckResult, HibpInfo,
   Account, Activity, AliasDetail, AliasSummary, DeleteOptions, DeletePreview, Folder, Mark, MessagePreview, MessageRow,
   Progress, ServiceDetail, ServiceSummary, SlInstance, Stats, SwitchResult, Target, UnsubscribeResult, UpdateInfo,
 } from "./types";
@@ -20,7 +21,7 @@ export const api = {
   listFolders: (accountId: number) => call<Folder[]>("list_folders", { accountId }),
   setFolderEnabled: (folderId: number, enabled: boolean) => call<void>("set_folder_enabled", { folderId, enabled }),
   syncAccount: (accountId: number, taskId: number, fromScratch = false) =>
-    call<{ added: number; removed: number; skipped: string[] }>("sync_account", { accountId, taskId, fromScratch }),
+    call<{ added: number; removed: number; skipped: string[]; leaks: number }>("sync_account", { accountId, taskId, fromScratch }),
   /** Asks the running task to stop at its next safe point. */
   cancelTask: (taskId: number) => call<void>("cancel_task", { taskId }),
   stats: (accountId: number | null) => call<Stats>("stats", { accountId }),
@@ -64,6 +65,16 @@ export const api = {
   /** Saves a spreadsheet of services and aliases; resolves to where it went. */
   exportCsv: (accountId: number | null) => call<string>("export_csv", { accountId }),
   showExport: (path: string) => call<void>("show_export", { path }),
+  /** Clears the "new sender" alerts on these aliases. */
+  dismissLeaks: (aliases: string[]) => call<void>("dismiss_leaks", { aliases }),
+  hibpStatus: () => call<HibpInfo>("hibp_status"),
+  hibpSaveKey: (key: string) => call<{ name: string; rpm: number }>("hibp_save_key", { key }),
+  hibpForgetKey: () => call<void>("hibp_forget_key"),
+  /** Downloads the public list of breaches. */
+  hibpRefresh: () => call<number>("hibp_refresh"),
+  /** Asks about these addresses, or every known one when `emails` is null. */
+  hibpCheck: (emails: string[] | null, force: boolean, taskId: number) =>
+    call<CheckResult>("hibp_check", { emails, force, taskId }),
   unsubscribe: (accountId: number | null, targets: Target[], taskId: number) =>
     call<UnsubscribeResult[]>("unsubscribe", { accountId, targets, taskId }),
   openUrl: (url: string) => call<void>("open_url", { url }),

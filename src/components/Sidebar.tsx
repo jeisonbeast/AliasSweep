@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import type { Account, Activity, Progress, SlInstance, UpdateInfo } from "../lib/types";
+import type { Account, Activity, HibpInfo, Progress, SlInstance, UpdateInfo } from "../lib/types";
 import { duration, n, SECONDS, secondsSaved } from "../lib/format";
 import { isDesktop } from "../lib/api";
-import { CloseIcon, GearIcon, ListIcon, InboxIcon, MaskIcon, PlusIcon, StackIcon, SyncIcon } from "./Icons";
+import { CloseIcon, GearIcon, ListIcon, InboxIcon, MaskIcon, PlusIcon, ShieldIcon, StackIcon, SyncIcon } from "./Icons";
 
 interface Props {
   accounts: Account[];
@@ -22,6 +22,9 @@ interface Props {
   onSelect: (id: number | null) => void;
   onEditAccount: (a: Account | null) => void;
   onSimpleLogin: () => void;
+  /** Breach checking: where it stands, and opening its dialog. */
+  hibp: HibpInfo | null;
+  onHibp: () => void;
   onSync: () => void;
   version: string;
   activity: Activity | null;
@@ -39,6 +42,7 @@ function describe(pr: Progress | null): string {
   if (pr.phase === "folder") return `Folder ${n(pr.done + 1)} of ${n(pr.total)}: ${pr.folder}`;
   if (pr.total <= 0) return "Working";
   if (pr.phase === "sizes") return `Measuring ${pr.folder}: ${n(pr.done)} of ${n(pr.total)}`;
+  if (pr.phase === "breaches") return `${n(pr.done)} of ${n(pr.total)} addresses`;
   if (pr.phase === "update") return `${(pr.done / 1048576).toFixed(1)} of ${(pr.total / 1048576).toFixed(1)} MB`;
   return `${n(pr.done)} of ${n(pr.total)}${pr.folder ? ` in ${pr.folder}` : ""}`;
 }
@@ -94,6 +98,13 @@ export function Sidebar(p: Props) {
       ))}
       <button className="side-item side-add" onClick={p.onSimpleLogin}>
         <PlusIcon /> <span className="side-label">{p.instances.length ? "Manage" : "Link SimpleLogin or addy.io"}</span>
+      </button>
+
+      <h2 className="side-heading">Breaches</h2>
+      <button className="side-item" onClick={p.onHibp}
+        title="Mark services that had a data breach, and check your addresses">
+        <ShieldIcon /> <span className="side-label">Have I Been Pwned</span>
+        {p.hibp && p.hibp.breached > 0 && <span className="side-count side-count-warn">{n(p.hibp.breached)}</span>}
       </button>
 
       {!p.hideStats && p.activity && secondsSaved(p.activity) > 0 && (

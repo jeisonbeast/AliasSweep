@@ -165,3 +165,54 @@ fn marks_alias_view_and_still_mailing() {
     let pair = db::alias_detail(&conn, None, "shared@x.test").unwrap().services.into_iter().find(|p| p.domain == "acme.com").unwrap();
     assert_eq!((pair.mail_after_unsubscribe, pair.unsubscribe_status.as_deref()), (1, Some("done")));
 }
+
+#[test]
+fn a_new_sender_on_a_used_alias_is_flagged() {
+    use aliassweep_core::leaks;
+    let mut conn = setup();
+    let day = 86400;
+    // The first scan is the starting point: nothing is flagged, whatever is there.
+    add(&conn, 1, "a@acme.com", "Acme", "one@x.test", 5 * day);
+    add(&conn, 2, "a@acme.com", "Acme", "two@x.test", 5 * day);
+    add(&conn, 3, "n@other.org", "Other", "two@x.test", 5 * day);
+    assert_eq!(leaks::detect(&conn).unwrap(), 0);
+    assert!(db::list_aliases(&conn, None, "").unwrap().iter().all(|a| a.alerts == 0));
+
+    // Later, someone else starts writing to an alias only Acme had.
+    add(&conn, 4, "n@other.org", "Other", "one@x.test", 9 * day);
+    // A brand-new alias with two senders at once, and the mailbox's own address, are not leaks.
+    add(&conn, 5, "a@acme.com", "Acme", "fresh@x.test", 9 * day);
+    add(&conn, 6, "z@third.io", "Third", "fresh@x.test", 9 * day);
+    add(&conn, 7, "a@acme.com", "Acme", "me@t", 9 * day);
+    add(&conn, 8, "z@third.io", "Third", "me@t", 9 * day);
+    assert_eq!(leaks::detect(&conn).unwrap(), 1);
+    let detail = db::alias_detail(&conn, None, "one@x.test").unwrap();
+    assert_eq!(detail.alerts.len(), 1);
+    assert_eq!((detail.alerts[0].service.as_str(), detail.alerts[0].name.as_str(), detail.alerts[0].since), ("other.org", "Other", 9 * day));
+    let flagged: Vec<String> =
+        db::list_aliases(&conn, None, "").unwrap().into_iter().filter(|a| a.alerts > 0).map(|a| a.alias).collect();
+    assert_eq!(flagged, vec!["one@x.test".to_string()]);
+
+    // It is reported once, not on every scan.
+    assert_eq!(leaks::detect(&conn).unwrap(), 0);
+    assert_eq!(db::alias_detail(&conn, None, "one@x.test").unwrap().alerts.len(), 1);
+
+    // Regrouping services by hand creates new pairs, but no new senders.
+    db::merge_services(&mut conn, &["acme.com".into(), "third.io".into()], "acme.com", None).unwrap();
+    assert_eq!(leaks::detect(&conn).unwrap(), 0);
+
+    // Dismissing clears it from the list; it does not come back.
+    leaks::dismiss(&conn, &["One@x.test".into()]).unwrap();
+    assert!(db::alias_detail(&conn, None, "one@x.test").unwrap().alerts.is_empty());
+    assert!(db::list_aliases(&conn, None, "").unwrap().iter().all(|a| a.alerts == 0));
+    assert_eq!(leaks::detect(&conn).unwrap(), 0);
+
+    // A third sender on the same alias is a new alert, and goes when its mail does.
+    add(&conn, 9, "x@spam.biz", "Spam", "one@x.test", 12 * day);
+    assert_eq!(leaks::detect(&conn).unwrap(), 1);
+    assert_eq!(db::alias_detail(&conn, None, "one@x.test").unwrap().alerts[0].service, "spam.biz");
+    conn.execute("DELETE FROM messages WHERE uid=9", []).unwrap();
+    assert_eq!(leaks::detect(&conn).unwrap(), 0);
+    let left: i64 = conn.query_row("SELECT COUNT(*) FROM leak_alerts WHERE service='spam.biz'", [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+}

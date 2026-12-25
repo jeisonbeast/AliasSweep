@@ -58,6 +58,17 @@ const withTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeS
 /** A full date and time, for one email: "Dec 3, 2026, 10:42 AM". */
 export const moment = (ts: number) => (ts ? withTime.format(new Date(ts * 1000)) : "No date");
 
+const compactNum = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+/** "164.6M", "2.7M", "5": a big count at a glance. */
+export const compact = (v: number) => compactNum.format(v);
+
+const monthYear = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
+/** "May 2012" from "2012-05-05". Empty when the date is missing. */
+export function monthOf(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  return date && !Number.isNaN(d.getTime()) ? monthYear.format(d) : "";
+}
+
 /** A stable hue per service so monograms keep their colour between runs. */
 export function hue(text: string): number {
   let h = 0;

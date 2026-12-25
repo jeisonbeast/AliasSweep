@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import type { AliasDetail, Mark, MessageRow, Pair, ServiceDetail, Target } from "../lib/types";
-import { day, n, plural, remember, remembered, size, splitAddress } from "../lib/format";
+import type { AliasDetail, BreachInfo, Mark, MessageRow, Pair, ServiceDetail, Target } from "../lib/types";
+import { compact, day, monthOf, n, plural, remember, remembered, size, splitAddress } from "../lib/format";
 import { Monogram } from "./Monogram";
 import { ChevronIcon, CopyIcon, TrashIcon } from "./Icons";
 
@@ -23,6 +23,34 @@ export interface Actions {
   onRead: (message: MessageRow) => void;
   /** Delete aliases at the alias service. `emails` is how much mail they hold here. */
   onDeleteAliases: (aliases: string[], emails: number) => void;
+  /** True when a Have I Been Pwned key is saved, so addresses can be checked. */
+  canCheckBreaches: boolean;
+  onCheckBreaches: (aliases: string[]) => void;
+  /** Clears the "new sender" alerts on an alias. */
+  onDismissLeaks: (alias: string) => void;
+}
+
+/** The breaches a service had, or an address was found in. */
+function BreachList({ title, breaches, advice, about }: { title: string; breaches: BreachInfo[]; advice: string; about?: string }) {
+  // One breach named like the service it is listed under needs no second heading.
+  const plain = breaches.length === 1 && about?.toLowerCase() === breaches[0].title.toLowerCase();
+  return (
+    <div className="breach" role="note">
+      <h2>{title}</h2>
+      <ul>
+        {breaches.map((b) => (
+          <li key={b.name}>
+            {!plain && <strong>{b.title}</strong>}
+            <span>
+              {[monthOf(b.date), b.accounts > 0 ? `${compact(b.accounts)} accounts` : "", b.data.slice(0, 5).join(", ").toLowerCase()]
+                .filter(Boolean).join(" · ")}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p>{advice} Breach data from Have I Been Pwned.</p>
+    </div>
+  );
 }
 
 interface ServiceProps extends Actions {
@@ -96,6 +124,11 @@ export function ServiceDetailView(p: ServiceProps) {
         </button>
       </div>
 
+      {d.breaches.length > 0 && (
+        <BreachList breaches={d.breaches} about={d.name}
+          title={d.breaches.length === 1 ? `${d.name} had a data breach` : `${d.name} had ${d.breaches.length} data breaches`}
+          advice="If your account there is older than that, change its password, and anywhere else you used the same one." />
+      )}
       {d.senders.length > 0 && (
         <p className="senders">Sends as {d.senders.slice(0, 3).join(", ")}{d.senders.length > 3 ? ` and ${d.senders.length - 3} more` : ""}</p>
       )}
@@ -191,6 +224,12 @@ export function AliasDetailView(p: AliasProps) {
             {d.slNote ? "Edit description" : "Add a description"}
           </button>
         )}
+        {p.canCheckBreaches && (
+          <button className="pill" title="Ask Have I Been Pwned whether this address appears in a known breach"
+            onClick={() => p.onCheckBreaches([d.alias])}>
+            {d.breachCheckedAt ? "Check for breaches again" : "Check for breaches"}
+          </button>
+        )}
         {d.slEnabled !== null && (
           <button className="pill pill-danger" title={`Delete this alias at ${serviceName}. It stops receiving mail for good.`}
             onClick={() => p.onDeleteAliases([d.alias], d.messages)}>
@@ -198,6 +237,27 @@ export function AliasDetailView(p: AliasProps) {
           </button>
         )}
       </div>
+
+      {d.alerts.length > 0 && (
+        <div className="leak" role="note">
+          <div>
+            <h2>{d.alerts.length === 1 ? "A new sender is writing to this alias" : `${d.alerts.length} new senders are writing to this alias`}</h2>
+            <p>
+              {d.alerts.map((a) => a.name).join(", ")} started {day(Math.min(...d.alerts.map((a) => a.since)), true)}, after
+              the alias was already in use. If you didn't give it to {d.alerts.length === 1 ? "them" : "any of them"}, the
+              address was shared or leaked. Block the sender below, or turn the alias off.
+            </p>
+          </div>
+          <button className="btn btn-small" onClick={() => p.onDismissLeaks(d.alias)}>Dismiss</button>
+        </div>
+      )}
+      {d.breaches.length > 0 ? (
+        <BreachList breaches={d.breaches}
+          title={d.breaches.length === 1 ? "This address was found in a data breach" : `This address was found in ${d.breaches.length} data breaches`}
+          advice="Whoever has that data knows this address. Change the password of the account it belongs to, and expect spam here." />
+      ) : d.breachCheckedAt ? (
+        <p className="senders">Not found in any known breach when checked {day(d.breachCheckedAt, true)}.</p>
+      ) : null}
 
       {idle && (
         <div className="idle">

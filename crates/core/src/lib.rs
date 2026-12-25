@@ -5,7 +5,9 @@
 pub mod actions;
 pub mod db;
 pub mod export;
+pub mod hibp;
 pub mod imap_client;
+pub mod leaks;
 pub mod model;
 pub mod parse;
 pub mod reader;

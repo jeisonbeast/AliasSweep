@@ -108,6 +108,41 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+-- Every alias-and-service pair seen so far. A new pair on an alias that
+-- already had another sender is how a leaked alias is noticed.
+CREATE TABLE IF NOT EXISTS known_pairs (
+  alias TEXT NOT NULL,
+  service TEXT NOT NULL,
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY(alias, service)
+);
+CREATE TABLE IF NOT EXISTS leak_alerts (
+  alias TEXT NOT NULL,
+  service TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  dismissed INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(alias, service)
+);
+-- The public list of data breaches from Have I Been Pwned.
+CREATE TABLE IF NOT EXISTS breaches (
+  name TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  date TEXT NOT NULL,
+  pwned INTEGER NOT NULL,
+  data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_breaches_domain ON breaches(domain);
+-- Which breaches each checked address was found in, and when it was checked.
+CREATE TABLE IF NOT EXISTS alias_breaches (
+  alias TEXT NOT NULL,
+  breach TEXT NOT NULL,
+  PRIMARY KEY(alias, breach)
+);
+CREATE TABLE IF NOT EXISTS alias_breach_checks (
+  alias TEXT PRIMARY KEY,
+  checked_at INTEGER NOT NULL
+);
 -- Senders blocked on one alias through SimpleLogin.
 CREATE TABLE IF NOT EXISTS sl_blocks (
   service TEXT NOT NULL,
@@ -368,6 +403,8 @@ fn reassign(conn: &Connection) -> Result<()> {
               CASE WHEN sender_domain IN (SELECT domain FROM split_domains) AND instr(from_addr,'@')>0 THEN from_addr ELSE sender_domain END), \
            CASE WHEN sender_domain IN (SELECT domain FROM split_domains) AND instr(from_addr,'@')>0 THEN from_addr ELSE sender_domain END);",
     )?;
+    // Services were just regrouped by the user. The pairs that result are not new senders.
+    crate::leaks::learn(conn)?;
     Ok(())
 }
 
@@ -530,6 +567,7 @@ pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -
                 last_date: r.get(3)?,
                 first_date: r.get(10)?,
                 bytes: r.get(11)?,
+                breaches: 0,
                 can_unsubscribe: r.get(4)?,
                 unsubscribed_aliases: r.get(5)?,
                 mark: r.get(7)?,
@@ -538,6 +576,8 @@ pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut rows = rows;
+    crate::hibp::count_for_services(conn, &mut rows)?;
     Ok(rows)
 }
 
@@ -609,6 +649,7 @@ pub fn service_detail(conn: &Connection, account_id: Option<i64>, service: &str)
         name: custom.unwrap_or_else(|| service_name(service)),
         messages,
         bytes,
+        breaches: crate::hibp::for_service(conn, service)?,
         mark,
         senders,
         merged,
@@ -624,7 +665,9 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
            (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
            (SELECT k.mark FROM alias_marks k WHERE k.alias=m.alias), \
            COALESCE(MIN(NULLIF(m.date, 0)), 0), COALESCE(SUM(m.size), 0), \
-           (SELECT i.kind FROM sl_aliases s JOIN sl_instances i ON i.id=s.instance_id WHERE s.email=m.alias LIMIT 1) \
+           (SELECT i.kind FROM sl_aliases s JOIN sl_instances i ON i.id=s.instance_id WHERE s.email=m.alias LIMIT 1), \
+           (SELECT COUNT(*) FROM alias_breaches b WHERE b.alias=m.alias), \
+           (SELECT COUNT(*) FROM leak_alerts l WHERE l.alias=m.alias AND l.dismissed=0) \
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
            AND (?2='%%' OR m.alias LIKE ?2 OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 \
@@ -642,6 +685,8 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
                 first_date: r.get(7)?,
                 bytes: r.get(8)?,
                 alias_service: r.get(9)?,
+                breaches: r.get(10)?,
+                alerts: r.get(11)?,
                 sl_enabled: r.get(4)?,
                 sl_note: r.get(5)?,
                 mark: r.get(6)?,
@@ -657,7 +702,8 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
 pub fn list_unused_aliases(conn: &Connection, search: &str) -> Result<Vec<AliasSummary>> {
     let mut st = conn.prepare(
         "SELECT s.email, MAX(s.enabled), MAX(s.note), MIN(i.kind), \
-           (SELECT k.mark FROM alias_marks k WHERE k.alias=s.email) \
+           (SELECT k.mark FROM alias_marks k WHERE k.alias=s.email), \
+           (SELECT COUNT(*) FROM alias_breaches b WHERE b.alias=s.email) \
          FROM sl_aliases s JOIN sl_instances i ON i.id=s.instance_id \
          WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.alias=s.email) \
            AND (?1='%%' OR s.email LIKE ?1 OR lower(COALESCE(s.note, '')) LIKE ?1) \
@@ -676,6 +722,8 @@ pub fn list_unused_aliases(conn: &Connection, search: &str) -> Result<Vec<AliasS
                 sl_enabled: r.get(1)?,
                 sl_note: r.get(2)?,
                 alias_service: r.get(3)?,
+                breaches: r.get(5)?,
+                alerts: 0,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -708,6 +756,11 @@ pub fn alias_detail(conn: &Connection, account_id: Option<i64>, alias: &str) -> 
         sl_enabled: sl.as_ref().map(|s| s.0),
         alias_service: sl.as_ref().map(|s| s.2.clone()),
         sl_note: sl.and_then(|s| s.1),
+        breaches: crate::hibp::for_alias(conn, alias)?,
+        breach_checked_at: conn
+            .query_row("SELECT checked_at FROM alias_breach_checks WHERE alias=?", [alias], |r| r.get(0))
+            .optional()?,
+        alerts: crate::leaks::for_alias(conn, alias)?,
         services,
     })
 }

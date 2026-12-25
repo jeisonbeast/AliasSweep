@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText, onCloseBlocked, onProgress, RELEASES_URL } from "./lib/api";
 import type {
-  Account, Activity, AliasDetail, AliasSummary, DeleteOptions, Mark, MessageRow, Pair, Progress, ServiceDetail,
+  Account, Activity, AliasDetail, AliasSummary, DeleteOptions, HibpInfo, Mark, MessageRow, Pair, Progress, ServiceDetail,
   ServiceSummary, SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
 } from "./lib/types";
-import { plural, recall, remember } from "./lib/format";
+import { n, plural, recall, remember } from "./lib/format";
 import { Sidebar } from "./components/Sidebar";
 import { ListPane, type View } from "./components/ListPane";
 import { AliasDetailView, ServiceDetailView, type Actions } from "./components/Detail";
 import {
-  AccountDialog, ConfirmAliasDelete, ConfirmAliasOff, ConfirmQuit, ReadDialog, ResumeDialog, DescribeDialog, DescribeManyDialog, SettingsDialog, WhatsNewDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
+  AccountDialog, HibpDialog, ConfirmAliasDelete, ConfirmAliasOff, ConfirmQuit, ReadDialog, ResumeDialog, DescribeDialog, DescribeManyDialog, SettingsDialog, WhatsNewDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
 } from "./components/Dialogs";
 
 /**
@@ -25,7 +25,9 @@ type Spec =
       do: "describe"; accountId: number | null; targets: Target[]; label: string;
       style: "name" | "website" | "custom"; custom: string; onlyEmpty: boolean;
     }
-  | { do: "deleteAliases"; accountId: number | null; emails: string[]; alsoDelete: boolean };
+  | { do: "deleteAliases"; accountId: number | null; emails: string[]; alsoDelete: boolean }
+  /** `emails` of null means every address that still needs checking. */
+  | { do: "breachCheck"; emails: string[] | null; force: boolean };
 
 function specLabel(s: Spec): string {
   switch (s.do) {
@@ -34,6 +36,9 @@ function specLabel(s: Spec): string {
     case "aliasesOff": return `Turning off aliases for ${s.label}`;
     case "describe": return `Describing aliases for ${s.label}`;
     case "deleteAliases": return s.emails.length === 1 ? `Deleting ${s.emails[0]}` : `Deleting ${plural(s.emails.length, "alias", "aliases")}`;
+    case "breachCheck":
+      return !s.emails ? "Checking your addresses for breaches"
+        : s.emails.length === 1 ? `Checking ${s.emails[0]} for breaches` : `Checking ${plural(s.emails.length, "address", "addresses")} for breaches`;
   }
 }
 
@@ -48,7 +53,7 @@ const sweep = (targets: Target[]): DeleteOptions => ({ spareKept: targets.length
 function leftOver(): Spec[] {
   try {
     const list = JSON.parse(recall("queue") ?? "[]");
-    const known = ["delete", "unsubscribe", "aliasesOff", "describe", "deleteAliases"];
+    const known = ["delete", "unsubscribe", "aliasesOff", "describe", "deleteAliases", "breachCheck"];
     return Array.isArray(list) ? list.filter((s) => s && known.includes(s.do)) : [];
   } catch {
     return [];
@@ -79,6 +84,7 @@ type Dialog =
   | { kind: "read"; message: MessageRow }
   | { kind: "aliasDelete"; aliases: string[]; emails: number }
   | { kind: "resume" }
+  | { kind: "hibp" }
   | { kind: "unsubscribe"; targets: Target[]; label: string; aliases: number }
   | { kind: "aliasOff"; targets: Target[]; label: string; aliases: number }
   | { kind: "results"; results: UnsubscribeResult[] }
@@ -99,6 +105,8 @@ export default function App() {
   const [services, setServices] = useState<ServiceSummary[]>([]);
   const [aliases, setAliases] = useState<AliasSummary[]>([]);
   const [unused, setUnused] = useState<AliasSummary[]>([]);
+  const [hibp, setHibp] = useState<HibpInfo | null>(null);
+  const [jump, setJump] = useState<{ filter: "leaks"; n: number } | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [activity, setActivity] = useState<Activity | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -147,7 +155,10 @@ export default function App() {
       api.listServices(accountId, search), api.listAliases(accountId, search), api.stats(accountId), api.activity(),
       api.listUnusedAliases(search),
     ]);
+    // Breach status is a nicety: if it can't be read, the lists still load.
+    const breachInfo = await api.hibpStatus().catch(() => null);
     if (seq !== loadSeq.current) return;
+    if (breachInfo) setHibp(breachInfo);
     setActivity(done);
     setServices(list);
     setAliases(byAlias);
@@ -371,6 +382,18 @@ export default function App() {
     else publishJobs();
   };
 
+  // The public breach list changes as breaches are added. Once it has been
+  // downloaded, bring it up to date about once a week, quietly.
+  const catalogChecked = useRef(false);
+  useEffect(() => {
+    if (!hibp || catalogChecked.current) return;
+    catalogChecked.current = true;
+    const week = 7 * 86400;
+    if (hibp.catalog > 0 && (hibp.catalogAt ?? 0) < Date.now() / 1000 - week) {
+      api.hibpRefresh().then(() => reload.current()).catch(() => {});
+    }
+  }, [hibp]);
+
   // Closing the app with work unfinished: the shell holds the window and we ask.
   useEffect(() => onCloseBlocked(() => setDialog({ kind: "quit" })), []);
 
@@ -388,18 +411,33 @@ export default function App() {
   const sync = (list: Account[], fromScratch = false) =>
     work(fromScratch ? "Rescanning from scratch" : "Checking for new mail", async (say, taskId) => {
       let added = 0;
+      let leaks = 0;
       const skipped: string[] = [];
       for (const a of list) {
         say(fromScratch ? `Rescanning ${a.name} from scratch` : `Scanning ${a.name}`);
         const result = await api.syncAccount(a.id, taskId, fromScratch);
         added += result.added;
+        leaks += result.leaks ?? 0;
         skipped.push(...result.skipped);
       }
       await loadSetup();
       const found = added ? `Found ${plural(added, "new email")}.` : "You're up to date.";
-      notify(skipped.length
-        ? `${found} Left out ${plural(skipped.length, "folder")} the mail server wouldn't open: ${skipped.join(", ")}.`
-        : found);
+      const left = skipped.length
+        ? ` Left out ${plural(skipped.length, "folder")} the mail server wouldn't open: ${skipped.join(", ")}.` : "";
+      if (leaks > 0) {
+        // The reason to look now: an alias that someone new has started writing to.
+        notify(`${found} ${plural(leaks, "alias", "aliases")} picked up a new sender.${left}`, false, {
+          label: "Show",
+          run: () => {
+            setView("aliases");
+            setSelected(null);
+            setChecked(new Set());
+            setJump({ filter: "leaks", n: Date.now() });
+          },
+        });
+      } else {
+        notify(found + left);
+      }
     }, fromScratch ? undefined : "scan");
 
   syncRef.current = (list) => { if (list.length) sync(list); };
@@ -449,6 +487,19 @@ export default function App() {
         const kept = r.already ? ` ${plural(r.already, "alias", "aliases")} left as ${r.already === 1 ? "it was" : "they were"}.` : "";
         if (r.stopped) notify(`Described ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still to do. ${r.stopped}`, true);
         else notify(`Described ${plural(r.changed, "alias", "aliases")}.${kept}`);
+        return;
+      }
+      case "breachCheck": {
+        const r = await api.hibpCheck(s.emails, s.force, taskId);
+        const found = r.breached ? `${n(r.breached)} ${r.breached === 1 ? "was" : "were"} found in a breach.` : "None found in a breach.";
+        if (r.stopped) {
+          notify(`Checked ${plural(r.checked, "address", "addresses")}, ${n(r.remaining)} still to check. ${r.stopped}`
+            + (r.breached ? ` ${found}` : ""), r.stopped !== "You stopped it.");
+        } else if (r.checked === 0) {
+          notify("Those addresses were already checked in the last week.");
+        } else {
+          notify(`Checked ${plural(r.checked, "address", "addresses")}. ${found}`);
+        }
         return;
       }
       case "deleteAliases": {
@@ -640,6 +691,9 @@ export default function App() {
     onDelete: (targets, label) => setDialog({ kind: "delete", targets, label, bulk: false }),
     onRead: (message) => setDialog({ kind: "read", message }),
     onDeleteAliases: (list, emails) => setDialog({ kind: "aliasDelete", aliases: list, emails }),
+    canCheckBreaches: !!hibp?.hasKey,
+    onCheckBreaches: (list) => { runSpec({ do: "breachCheck", emails: list, force: true }); },
+    onDismissLeaks: (alias) => { organise(() => api.dismissLeaks([alias])); },
     onDeleteMessage: (id) => work("Moving 1 email to Trash", async (_say, taskId) => {
       await api.deleteMail(accountId, [], [id], taskId);
       notify("Moved 1 email to Trash.");
@@ -668,6 +722,7 @@ export default function App() {
         onSelect={(id) => { setAccountId(id); setSelected(null); setChecked(new Set()); }}
         onEditAccount={(account) => setDialog({ kind: "account", account })}
         onSimpleLogin={() => setDialog({ kind: "simplelogin" })}
+        hibp={hibp} onHibp={() => setDialog({ kind: "hibp" })}
         onSync={() => sync(accountId ? accounts.filter((a) => a.id === accountId) : accounts)}
         hideStats={settings.hide_stats === "1"} onWhatsNew={() => setDialog({ kind: "whatsnew" })}
         version={appVersion} activity={activity} update={update} onCheckUpdate={checkForUpdate} onInstallUpdate={installUpdate} />
@@ -690,6 +745,8 @@ export default function App() {
         <>
           <ListPane view={view} onView={switchView} services={services} aliases={aliases} stats={stats}
             unused={unused} linked={instances.length > 0} checkedEmails={checkedEmails}
+            jump={jump} canCheckBreaches={!!hibp?.hasKey}
+            onCheckBreachesChecked={() => runSpec({ do: "breachCheck", emails: checkedAliases.map((a) => a.alias), force: true })}
             deletable={deletableAliases.length}
             onDeleteAliasesChecked={() => setDialog({
               kind: "aliasDelete", aliases: deletableAliases.map((a) => a.alias),
@@ -816,6 +873,12 @@ export default function App() {
             setDialog(null);
             runSpec({ do: "deleteAliases", accountId, emails, alsoDelete });
           }} />
+      )}
+      {dialog?.kind === "hibp" && hibp && (
+        <HibpDialog info={hibp} onClose={() => setDialog(null)}
+          onChanged={async () => { await loadList(); }}
+          onCheck={() => { setDialog(null); runSpec({ do: "breachCheck", emails: null, force: false }); }}
+          onOpen={(url) => { api.openUrl(url).catch(() => {}); }} />
       )}
       {dialog?.kind === "resume" && (
         <ResumeDialog tasks={leftover.current.map(specLabel)}

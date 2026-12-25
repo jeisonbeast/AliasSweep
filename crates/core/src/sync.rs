@@ -34,6 +34,8 @@ pub struct SyncSummary {
     /// Folders the server listed but then refused to open. They are left out
     /// and the rest of the mailbox is still scanned.
     pub skipped: Vec<String>,
+    /// Aliases that a new sender started writing to, found by this scan.
+    pub leaks: u64,
 }
 
 fn special_use(name: &str, attrs: &[NameAttribute]) -> Option<&'static str> {
@@ -286,6 +288,7 @@ pub fn sync_account(
         }
     }
     conn.execute("UPDATE accounts SET last_sync=? WHERE id=?", params![crate::now(), acc.id])?;
+    scan.summary.leaks = crate::leaks::detect(conn)?;
     let _ = s.logout();
     Ok(scan.summary)
 }

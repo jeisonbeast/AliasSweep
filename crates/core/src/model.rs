@@ -47,6 +47,8 @@ pub struct ServiceSummary {
     pub first_date: i64,
     /// Space the emails take in the mailbox, in bytes (0 until sizes are read).
     pub bytes: i64,
+    /// Known data breaches at this service (from the public breach list, when loaded).
+    pub breaches: i64,
     pub can_unsubscribe: bool,
     pub unsubscribed_aliases: i64,
     /// "keep", "done" or nothing.
@@ -88,6 +90,7 @@ pub struct ServiceDetail {
     pub custom_name: bool,
     pub messages: i64,
     pub bytes: i64,
+    pub breaches: Vec<BreachInfo>,
     pub mark: Option<String>,
     pub senders: Vec<String>,
     /// Sender domains merged into this service, beyond its own.
@@ -113,6 +116,10 @@ pub struct AliasSummary {
     pub sl_note: Option<String>,
     /// Which linked alias service owns the alias: "simplelogin", "addy" or nothing.
     pub alias_service: Option<String>,
+    /// Breaches this address was found in, when it has been checked.
+    pub breaches: i64,
+    /// Senders that started writing to this alias after it was already in use, not yet dismissed.
+    pub alerts: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,7 +132,35 @@ pub struct AliasDetail {
     pub sl_enabled: Option<bool>,
     pub sl_note: Option<String>,
     pub alias_service: Option<String>,
+    pub breaches: Vec<BreachInfo>,
+    /// When this address was last checked for breaches, if ever.
+    pub breach_checked_at: Option<i64>,
+    pub alerts: Vec<LeakAlert>,
     pub services: Vec<Pair>,
+}
+
+/// One known data breach, as Have I Been Pwned describes it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BreachInfo {
+    pub name: String,
+    pub title: String,
+    pub domain: String,
+    /// YYYY-MM-DD, or empty when unknown.
+    pub date: String,
+    pub accounts: i64,
+    /// What was exposed: "Email addresses", "Passwords" and so on.
+    pub data: Vec<String>,
+}
+
+/// A sender that began writing to an alias other senders already used.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeakAlert {
+    pub service: String,
+    pub name: String,
+    /// Date of that sender's first email to the alias.
+    pub since: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]

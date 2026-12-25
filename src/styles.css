@@ -390,3 +390,27 @@ input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; margin:
 .idle p { color: var(--muted); }
 .list-note { padding: 7px 14px; font-size: 12px; color: var(--faint); border-bottom: 1px solid var(--line); }
 .weight { white-space: nowrap; }
+
+/* Breaches and leaked aliases */
+.tag-breach { background: var(--off-soft); color: var(--off); }
+.side-count-warn { color: var(--off); font-weight: 600; }
+.breach, .leak { margin-top: 16px; padding: 14px 16px; border-radius: 10px; max-width: 640px; }
+.breach { background: var(--off-soft); color: var(--ink); display: grid; gap: 8px; }
+.breach h2, .leak h2 { font-size: 13px; font-weight: 650; }
+.breach h2 { color: var(--off); }
+.breach ul { display: grid; gap: 6px; }
+.breach li { display: grid; gap: 1px; }
+.breach li span { color: var(--muted); font-size: 12px; }
+.breach p { font-size: 12px; color: var(--muted); }
+.leak { background: var(--danger-soft); display: flex; align-items: flex-start; gap: 16px; }
+.leak > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.leak h2 { color: var(--danger); }
+.leak p { color: var(--ink); }
+.leak .btn { flex: none; }
+.key-row { display: flex; align-items: flex-end; gap: 8px; }
+.key-row .field { flex: 1; }
+.status-line { margin-top: 4px; color: var(--ink) !important; }
+.foot-note .link { font-size: inherit; }
+.dot { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: var(--danger); vertical-align: 1px; }
+.breach li span { color: var(--ink); font-size: 13px; }
+.breach li strong + span { color: var(--muted); font-size: 12px; }

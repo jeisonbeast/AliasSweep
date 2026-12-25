@@ -37,6 +37,8 @@ export interface ServiceSummary {
   firstDate: number;
   /** Space the emails take, in bytes. 0 until a scan has read the sizes. */
   bytes: number;
+  /** Known data breaches at this service, once the public breach list is loaded. */
+  breaches: number;
   canUnsubscribe: boolean;
   unsubscribedAliases: number;
   mark: Mark;
@@ -77,6 +79,7 @@ export interface ServiceDetail {
   customName: boolean;
   messages: number;
   bytes: number;
+  breaches: BreachInfo[];
   mark: Mark;
   senders: string[];
   merged: string[];
@@ -96,6 +99,48 @@ export interface AliasSummary {
   slEnabled: boolean | null;
   slNote: string | null;
   aliasService: AliasServiceKind | null;
+  /** Breaches this address was found in, when it has been checked. */
+  breaches: number;
+  /** Senders that started writing to this alias after it was already in use. */
+  alerts: number;
+}
+
+/** One known data breach, as Have I Been Pwned describes it. */
+export interface BreachInfo {
+  name: string;
+  title: string;
+  domain: string;
+  /** YYYY-MM-DD, or empty. */
+  date: string;
+  accounts: number;
+  data: string[];
+}
+
+/** A sender that began writing to an alias other senders already used. */
+export interface LeakAlert {
+  service: string;
+  name: string;
+  since: number;
+}
+
+/** Where breach checking stands. */
+export interface HibpInfo {
+  catalog: number;
+  catalogAt: number | null;
+  addresses: number;
+  unchecked: number;
+  breached: number;
+  hasKey: boolean;
+  plan: string | null;
+  rpm: number | null;
+}
+
+export interface CheckResult {
+  checked: number;
+  breached: number;
+  fresh: number;
+  remaining: number;
+  stopped: string | null;
 }
 
 export interface AliasDetail {
@@ -106,6 +151,9 @@ export interface AliasDetail {
   slEnabled: boolean | null;
   slNote: string | null;
   aliasService: AliasServiceKind | null;
+  breaches: BreachInfo[];
+  breachCheckedAt: number | null;
+  alerts: LeakAlert[];
   services: Pair[];
 }
 
@@ -165,7 +213,7 @@ export interface Target {
 
 export interface Progress {
   accountId: number;
-  phase: "folders" | "folder" | "sync" | "sizes" | "delete" | "unsubscribe" | "aliases" | "update" | "switch" | "describe" | "aliasDelete";
+  phase: "folders" | "folder" | "sync" | "sizes" | "delete" | "unsubscribe" | "aliases" | "update" | "switch" | "describe" | "aliasDelete" | "breaches";
   folder: string;
   done: number;
   total: number;

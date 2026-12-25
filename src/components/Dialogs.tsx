@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorText } from "../lib/api";
 import type {
+  HibpInfo,
   Account, AliasServiceKind, DeleteOptions, DeletePreview, Folder, MessagePreview, MessageRow, Security, SlInstance, Target,
   UnsubscribeResult,
 } from "../lib/types";
-import { day, moment, n, plural, size } from "../lib/format";
+import { day, duration, moment, n, plural, size } from "../lib/format";
 import { CloseIcon } from "./Icons";
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
@@ -524,6 +525,122 @@ export function ConfirmAliasDelete({ aliases, emails, onClose, onConfirm }: {
         <button className="btn btn-danger btn-solid" onClick={() => onConfirm(alsoDelete)}>
           {one ? "Delete alias" : `Delete ${n(aliases.length)} aliases`}
         </button>
+      </footer>
+    </Modal>
+  );
+}
+
+/**
+ * Have I Been Pwned: the public breach list (no key, nothing sent about the
+ * user) and checking the user's own addresses (their key, one address at a time).
+ */
+export function HibpDialog({ info, onClose, onChanged, onCheck, onOpen }: {
+  info: HibpInfo;
+  onClose: () => void;
+  /** The key or the list changed: read the status again. */
+  onChanged: () => Promise<void>;
+  /** Queue a check of every address that still needs one. */
+  onCheck: () => void;
+  onOpen: (url: string) => void;
+}) {
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState<"" | "list" | "key">("");
+  const [error, setError] = useState("");
+  const run = async (what: "list" | "key", task: () => Promise<unknown>) => {
+    setBusy(what);
+    setError("");
+    try {
+      await task();
+      await onChanged();
+      if (what === "key") setKey("");
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy("");
+    }
+  };
+  const rpm = info.rpm ?? 10;
+  return (
+    <Modal title="Have I Been Pwned" onClose={onClose} wide>
+      <div className="modal-body settings">
+        <section>
+          <h3 className="sub-title">Services that had a data breach</h3>
+          <div className="settings-row">
+            <div>
+              <p className="hint">
+                Downloads the public list of known breaches and marks the services on it, with what was exposed and
+                when. No key is needed and nothing about you or your mail is sent.
+              </p>
+              <p className="hint status-line">
+                {info.catalog > 0
+                  ? `${plural(info.catalog, "breach", "breaches")} on record${info.catalogAt ? `, updated ${day(info.catalogAt, true)}` : ""}. It refreshes itself once a week.`
+                  : "Not downloaded yet."}
+              </p>
+            </div>
+            <button className="btn" disabled={busy !== ""} onClick={() => run("list", api.hibpRefresh)}>
+              {busy === "list" ? "Downloading" : info.catalog > 0 ? "Update now" : "Download the list"}
+            </button>
+          </div>
+        </section>
+
+        <section>
+          <h3 className="sub-title">Your addresses</h3>
+          <p className="hint">
+            With your own API key, the app asks whether each of your addresses appears in a breach. Each address is
+            sent to Have I Been Pwned on its own, with your key. Nothing else is sent, and the key is kept in your
+            system keychain.
+          </p>
+          {info.hasKey ? (
+            <>
+              <div className="settings-row">
+                <div>
+                  <strong>{info.plan || "Your key"} is connected</strong>
+                  <p className="hint">{plural(rpm, "search", "searches")} a minute on this plan. The app keeps to that pace.</p>
+                </div>
+                <button className="btn" disabled={busy !== ""} onClick={() => run("key", api.hibpForgetKey)}>Remove key</button>
+              </div>
+              <div className="settings-row">
+                <div>
+                  <strong>
+                    {info.unchecked > 0
+                      ? `${plural(info.unchecked, "address", "addresses")} to check`
+                      : `All ${plural(info.addresses, "address", "addresses")} checked`}
+                  </strong>
+                  <p className="hint">
+                    {info.unchecked > 0
+                      ? `About ${duration(Math.ceil(info.unchecked / rpm) * 63)} at this pace. It runs as a task you can stop, and it picks up where it left off, even after closing the app.`
+                      : "Addresses are checked again when the last check is more than a week old."}
+                    {info.breached > 0 ? ` ${plural(info.breached, "address", "addresses")} found in a breach so far: see "In a breach" in the Aliases list.` : ""}
+                  </p>
+                </div>
+                <button className="btn btn-primary" disabled={info.unchecked === 0} onClick={onCheck}>
+                  {info.unchecked > 0 ? `Check ${n(info.unchecked)}` : "Up to date"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <form className="key-row" onSubmit={(e) => { e.preventDefault(); run("key", () => api.hibpSaveKey(key)); }}>
+              <label className="field">
+                <span>API key</span>
+                <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="Paste your key"
+                  autoComplete="off" spellCheck={false} />
+              </label>
+              <button className="btn btn-primary" type="submit" disabled={busy !== "" || !key.trim()}>
+                {busy === "key" ? "Checking" : "Connect"}
+              </button>
+            </form>
+          )}
+          {error && <p className="error" role="alert">{error}</p>}
+        </section>
+      </div>
+      <footer className="modal-foot">
+        <span className="foot-note">
+          Breach data comes from{" "}
+          <button className="link" onClick={() => onOpen("https://haveibeenpwned.com/")}>Have I Been Pwned</button>.
+          Keys are sold at{" "}
+          <button className="link" onClick={() => onOpen("https://haveibeenpwned.com/API/Key")}>haveibeenpwned.com/API/Key</button>.
+        </span>
+        <button className="btn btn-primary" data-autofocus onClick={onClose}>Done</button>
       </footer>
     </Modal>
   );

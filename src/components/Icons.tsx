@@ -20,5 +20,6 @@ export const InboxIcon = () => <Icon><path d="M2 9.5 3.8 3.7a1 1 0 0 1 1-.7h6.4a
 export const StackIcon = () => <Icon><path d="m8 2 6 3-6 3-6-3z" /><path d="m2 8 6 3 6-3M2 11l6 3 6-3" /></Icon>;
 export const MaskIcon = () => <Icon><path d="M2 5.5c2-1 4-1 6 0 2-1 4-1 6 0 0 3.5-1.5 5.5-3.5 5.5-1 0-1.7-.7-2.5-.7s-1.5.7-2.5.7C3.5 11 2 9 2 5.5z" /><path d="M5 7.5h1M10 7.5h1" /></Icon>;
 export const GearIcon = () => <Icon><circle cx="8" cy="8" r="2" /><path d="M8 1.800v1.700M8 12.5v1.700M1.800 8h1.700M12.5 8h1.700M3.600 3.600l1.200 1.200M11.200 11.200l1.200 1.200M3.600 12.400l1.200-1.200M11.200 4.800l1.200-1.200" /></Icon>;
+export const ShieldIcon = () => <Icon><path d="M8 1.8 2.8 3.7v3.9c0 3.1 2.1 5.4 5.2 6.6 3.1-1.2 5.2-3.5 5.2-6.6V3.7L8 1.8Z" /><path d="m5.8 8 1.6 1.6 2.9-3.1" /></Icon>;
 export const CopyIcon = () => <Icon><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" /></Icon>;
 export const ListIcon = () => <Icon><path d="M5.5 4h8M5.5 8h8M5.5 12h8" /><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" /></Icon>;

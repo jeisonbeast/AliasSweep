@@ -1,6 +1,7 @@
 // Sample data so the interface runs in a plain browser (`npm run dev`)
 // without a mail server. The desktop app never uses this file's data.
 import type {
+  BreachInfo, CheckResult, HibpInfo, LeakAlert,
   Account, AliasDetail, AliasSummary, DeleteOptions, DeletePreview, Folder, Mark, MessagePreview, MessageRow, Pair,
   Progress, ServiceDetail, ServiceSummary, SlInstance, Stats, Target, UnsubscribeResult,
 } from "./types";
@@ -95,7 +96,23 @@ let unused: AliasSummary[] = [
 ].map(([local, host, on, note]) => ({
   alias: `${local}@${host}`, mark: null, messages: 0, services: 0, lastDate: 0, firstDate: 0, bytes: 0,
   slEnabled: on as boolean, slNote: note as string | null, aliasService: "simplelogin" as const,
+  breaches: 0, alerts: 0,
 }));
+/** A few well-known breaches, for the sample data. The real list comes from Have I Been Pwned. */
+const BREACHES: BreachInfo[] = [
+  { name: "LinkedIn", title: "LinkedIn", domain: "linkedin.com", date: "2012-05-05", accounts: 164611595, data: ["Email addresses", "Passwords"] },
+  { name: "Adobe", title: "Adobe", domain: "adobe.com", date: "2013-10-04", accounts: 152445165, data: ["Email addresses", "Password hints", "Passwords", "Usernames"] },
+  { name: "Dropbox", title: "Dropbox", domain: "dropbox.com", date: "2012-07-01", accounts: 68648009, data: ["Email addresses", "Passwords"] },
+  { name: "Duolingo", title: "Duolingo", domain: "duolingo.com", date: "2023-01-24", accounts: 2676696, data: ["Email addresses", "Names", "Usernames"] },
+];
+const hibp = { catalog: 0, catalogAt: null as number | null, hasKey: false, plan: null as string | null, rpm: null as number | null };
+const aliasBreaches = new Map<string, string[]>();
+const breachChecked = new Map<string, number>();
+const breachesAt = (domain: string) => (hibp.catalog ? BREACHES.filter((b) => b.domain === domain) : []);
+/** Senders that began writing to an alias already in use. One to start with, so the state shows. */
+const alerts = new Map<string, LeakAlert[]>([[LEAKED, [{ service: "winbig.biz", name: "Winbig", since: NOW - 6 * DAY }]]]);
+let scans = 0;
+
 /** Sample emails weigh between about 30 and 110 KB, steady per service. */
 const weight = (p: Pair) => (30 + (hash(p.domain) % 80)) * 1024;
 const bytesOf = (list: Pair[]) => list.reduce((t, p) => t + p.messages * weight(p), 0);
@@ -191,7 +208,56 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       emit({ accountId, phase: "sync", folder: "INBOX", done, total: 1000 });
       await wait(350);
     }
-    return { added: 0, removed: 0, skipped: [] };
+    // The first sample scan finds a new sender on an alias only Amazon used, to show the alert.
+    let leaks = 0;
+    const target = pairs.find((p) => p.domain === "amazon.com");
+    if (scans++ === 0 && target && !pairs.some((p) => p.alias === target.alias && p.domain === "promo-hub.net")) {
+      pairs.push(pair("promo-hub.net", target.alias, 3, 0, true));
+      alerts.set(target.alias, [{ service: "promo-hub.net", name: "Promo-hub", since: NOW - DAY }]);
+      leaks = 1;
+    }
+    return { added: leaks ? 3 : 0, removed: 0, skipped: [], leaks };
+  },
+  dismiss_leaks: async ({ aliases }) => { (aliases as string[]).forEach((a) => alerts.delete(a)); },
+  hibp_status: async (): Promise<HibpInfo> => {
+    const all = new Set([...pairs.map((p) => p.alias), ...unused.map((u) => u.alias)]);
+    return {
+      ...hibp, addresses: all.size, unchecked: [...all].filter((a) => !breachChecked.has(a)).length,
+      breached: [...aliasBreaches.values()].filter((v) => v.length).length,
+    };
+  },
+  hibp_save_key: async ({ key }) => {
+    await wait(600);
+    if ((key as string).trim().length < 8) throw "Have I Been Pwned rejected the API key.";
+    Object.assign(hibp, { hasKey: true, plan: "Core 1", rpm: 10 });
+    return { name: "Core 1", rpm: 10 };
+  },
+  hibp_forget_key: async () => { Object.assign(hibp, { hasKey: false, plan: null, rpm: null }); },
+  hibp_refresh: async () => {
+    await wait(900);
+    Object.assign(hibp, { catalog: 914, catalogAt: NOW });
+    return 914;
+  },
+  hibp_check: async ({ emails, force, taskId }): Promise<CheckResult> => {
+    const all = [...new Set([...pairs.map((p) => p.alias), ...unused.map((u) => u.alias)])].sort();
+    const asked = ((emails as string[] | null) ?? all);
+    const todo = asked.filter((a) => force || !breachChecked.has(a));
+    const out: CheckResult = { checked: 0, breached: 0, fresh: asked.length - todo.length, remaining: 0, stopped: null };
+    for (const alias of todo) {
+      emit({ accountId: 0, phase: "breaches", folder: "", done: out.checked, total: todo.length });
+      await wait(140);
+      if (stopped.has(taskId)) { out.stopped = "You stopped it."; break; }
+      // In the sample, an address is "found" where its service had a breach, plus the odd other one.
+      const found = new Set(pairs.filter((p) => p.alias === alias).flatMap((p) => BREACHES.filter((b) => b.domain === p.domain).map((b) => b.name)));
+      if (hash(alias) % 9 === 0) found.add("Adobe");
+      aliasBreaches.set(alias, [...found]);
+      breachChecked.set(alias, NOW);
+      out.checked += 1;
+      if (found.size) out.breached += 1;
+    }
+    out.remaining = todo.length - out.checked;
+    if (!hibp.catalog) Object.assign(hibp, { catalog: 914, catalogAt: NOW });
+    return out;
   },
   stats: async (): Promise<Stats> => ({
     messages: sum(pairs),
@@ -210,7 +276,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
         domain, name: nameOf(domain), messages: sum(list), aliases: list.length,
         lastDate: Math.max(...list.map((p) => p.lastDate)),
         firstDate: Math.min(...list.map(firstDateOf)),
-        bytes: bytesOf(list),
+        bytes: bytesOf(list), breaches: breachesAt(domain).length,
         canUnsubscribe: list.some((p) => p.canUnsubscribe),
         unsubscribedAliases: list.filter((p) => p.unsubscribedAt).length,
         mark: marks.get(domain) ?? null,
@@ -223,6 +289,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
     const list = pairs.filter((p) => p.domain === domain).sort((a, b) => b.messages - a.messages);
     return {
       domain, name: nameOf(domain), customName: names.has(domain), messages: sum(list), bytes: bytesOf(list),
+      breaches: breachesAt(domain),
       mark: marks.get(domain) ?? null,
       senders: [`no-reply@${domain}`, `news@mail.${domain}`], merged: merged.get(domain) ?? [], isSplit: domain.includes("@"),
       aliases: list.map((p) => ({ ...p, name: nameOf(domain) })),
@@ -239,6 +306,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
         messages: sum(list), services: list.length, lastDate: Math.max(...list.map((p) => p.lastDate)),
         firstDate: Math.min(...list.map(firstDateOf)), bytes: bytesOf(list), aliasService: list[0].aliasService,
         slEnabled: list[0].slEnabled, slNote: list[0].slNote,
+        breaches: aliasBreaches.get(alias)?.length ?? 0, alerts: alerts.get(alias)?.length ?? 0,
       }))
       .sort((a, b) => b.services - a.services || b.messages - a.messages);
   },
@@ -250,6 +318,9 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       alias, mark: aliasDone.has(alias) ? "done" : null, bytes: bytesOf(list),
       messages: sum(list), slEnabled: known?.slEnabled ?? null, slNote: known?.slNote ?? null,
       aliasService: known?.aliasService ?? null,
+      breaches: (aliasBreaches.get(alias) ?? []).map((name) => BREACHES.find((b) => b.name === name)!).filter(Boolean),
+      breachCheckedAt: breachChecked.get(alias) ?? null,
+      alerts: (alerts.get(alias) ?? []).filter((a) => list.some((p) => p.domain === a.service)),
       services: list.map((p) => ({ ...p, name: nameOf(p.domain) })),
     };
   },
@@ -257,7 +328,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
     const q = (search as string).trim().toLowerCase();
     return unused
       .filter((u) => !q || u.alias.includes(q) || (u.slNote ?? "").toLowerCase().includes(q))
-      .map((u) => ({ ...u, mark: aliasDone.has(u.alias) ? "done" as const : null }))
+      .map((u) => ({ ...u, mark: aliasDone.has(u.alias) ? "done" as const : null, breaches: aliasBreaches.get(u.alias)?.length ?? 0 }))
       .sort((a, b) => a.alias.localeCompare(b.alias));
   },
   preview_delete: async ({ targets, options }): Promise<DeletePreview> => {
@@ -386,7 +457,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   cancel_task: async ({ taskId }) => { stopped.add(taskId); },
   set_pending: async () => undefined,
   quit: async () => undefined,
-  app_version: async () => "0.8.0-beta.1",
+  app_version: async () => "0.8.0-beta.2",
   // Set ?update in the address bar to preview the update card with notes.
   check_update: async () => (location.search.includes("update")
     ? { version: "0.8.0", notes: "- Stop button for the task in progress.\n- A scan shows which folder it is on, so there is\n  always something to see.\n- Tidier sidebar footer." }
