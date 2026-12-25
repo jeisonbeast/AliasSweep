@@ -126,12 +126,22 @@ fn sync_group_and_delete() {
     assert_eq!((again.added, db::stats(&conn, None).unwrap().messages), (13, 13));
 
     // A connection that drops mid-move signs in again and finishes the job.
-    // (The test server cuts the user "flaky" off on its first two moves.)
+    // (The test server cuts the user "flaky" off on its first two moves: once
+    // before moving anything, once after the move went through but before
+    // saying so. The app has to notice the mail is already gone and count it.)
     acc.username = "flaky".into();
     db::save_account(&conn, &acc).unwrap();
     let target = Target { domain: None, alias: Some("netflix2@alias.test".into()) };
-    let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3).unwrap();
+    let said = std::sync::Mutex::new(Vec::<String>::new());
+    let note = |p: aliassweep_core::model::Progress| {
+        if p.phase == "delete-wait" {
+            said.lock().unwrap().push(p.folder);
+        }
+    };
+    let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &note, &aliassweep_core::never, 3).unwrap();
     assert_eq!((moved, db::stats(&conn, None).unwrap().messages), (13, 0));
+    // While it was signing in again, the status line said so.
+    assert!(said.lock().unwrap().iter().any(|n| n.contains("Signing in again")), "{:?}", said.lock().unwrap());
     assert_eq!(sync::sync_account(&mut conn, &acc, "pw", &|_| {}, &aliassweep_core::never).unwrap().added, 0);
 
     // A task told to stop gives up before doing more work.

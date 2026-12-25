@@ -22,6 +22,9 @@ interface Props {
   onSelect: (id: number | null) => void;
   onEditAccount: (a: Account | null) => void;
   onSimpleLogin: () => void;
+  /** A long task that runs alongside the others (checking addresses for breaches). */
+  background: { label: string; stopping: boolean; progress: Progress | null } | null;
+  onStopBackground: () => void;
   /** Breach checking: where it stands, and opening its dialog. */
   hibp: HibpInfo | null;
   onHibp: () => void;
@@ -42,6 +45,8 @@ function describe(pr: Progress | null): string {
   if (pr.phase === "folder") return `Folder ${n(pr.done + 1)} of ${n(pr.total)}: ${pr.folder}`;
   if (pr.total <= 0) return "Working";
   if (pr.phase === "sizes") return `Measuring ${pr.folder}: ${n(pr.done)} of ${n(pr.total)}`;
+  // A move that is waiting on the server says what it is waiting for; the bar still shows how far it got.
+  if (pr.phase === "delete-wait") return pr.folder;
   if (pr.phase === "breaches") return `${n(pr.done)} of ${n(pr.total)} addresses`;
   if (pr.phase === "update") return `${(pr.done / 1048576).toFixed(1)} of ${(pr.total / 1048576).toFixed(1)} MB`;
   return `${n(pr.done)} of ${n(pr.total)}${pr.folder ? ` in ${pr.folder}` : ""}`;
@@ -63,6 +68,8 @@ function useElapsed(startedAt: number): string {
 export function Sidebar(p: Props) {
   const elapsed = useElapsed(p.startedAt);
   const pct = p.progress && p.progress.total > 0 ? Math.round((p.progress.done / p.progress.total) * 100) : null;
+  const bg = p.background?.progress;
+  const bgPct = bg && bg.total > 0 ? Math.round((bg.done / bg.total) * 100) : null;
   return (
     <nav className="sidebar" aria-label="Mailboxes">
       <div className="brand">
@@ -163,6 +170,24 @@ export function Sidebar(p: Props) {
               </div>
             )}
             <p className="queue-note">Close the app and it offers to carry on next time.</p>
+          </div>
+        )}
+        {p.background && (
+          <div className="status status-bg" role="status">
+            <div className="status-top">
+              <div className="status-text" title={p.background.label}>{p.background.stopping ? "Stopping" : p.background.label}</div>
+              <button className="btn btn-small" onClick={p.onStopBackground} disabled={p.background.stopping}
+                title="Stop checking. What was checked is kept, and it can carry on later.">
+                Stop
+              </button>
+            </div>
+            <div className="status-sub">
+              <span className="status-count">{describe(p.background.progress)}</span>
+              <span className="status-note">alongside</span>
+            </div>
+            <div className={`meter ${bgPct === null ? "is-indeterminate" : ""}`}>
+              <span style={bgPct === null ? undefined : { width: `${bgPct}%` }} />
+            </div>
           </div>
         )}
         <button className="btn btn-quiet btn-block" onClick={p.onSync} disabled={!p.accounts.length || p.scanQueued}>

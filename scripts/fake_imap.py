@@ -93,7 +93,12 @@ class Handler(socketserver.StreamRequestHandler):
                     continue
                 self.send(f"* {len(BOXES[box])} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY 7] ok\r\n")
             elif cmd.startswith("UID SEARCH"):
-                self.send("* SEARCH " + " ".join(map(str, sorted(BOXES[box]))) + "\r\n")
+                found = sorted(BOXES[box])
+                # "UID SEARCH UID 3:9" asks which of those are still in the folder.
+                asked = re.match(r"UID SEARCH UID (\S+)", rest, re.I)
+                if asked:
+                    found = expand(asked.group(1), found)
+                self.send("* SEARCH " + " ".join(map(str, found)) + "\r\n")
             elif cmd.startswith("UID FETCH"):
                 spec = rest.split(" ")[2]
                 for n, uid in enumerate(expand(spec, list(BOXES[box])), 1):
@@ -115,8 +120,10 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd.startswith("UID MOVE"):
                 m = re.match(r"UID MOVE (\S+) (.+)", rest, re.I)
                 dest = m.group(2).strip('"')
-                # The user "flaky" loses the connection on the first two moves.
-                if user == "flaky" and DROPS["left"] > 0:
+                # The user "flaky" loses the connection on the first two moves: the
+                # first time before anything happens, the second time after the move
+                # went through but before the answer was sent.
+                if user == "flaky" and DROPS["left"] == 2:
                     DROPS["left"] -= 1
                     return
                 moving = expand(m.group(1), list(BOXES[box]))
@@ -126,6 +133,9 @@ class Handler(socketserver.StreamRequestHandler):
                     for uid in moving:
                         BOXES[dest][NEXT.setdefault(dest, 1000)] = BOXES[box].pop(uid)
                         NEXT[dest] += 1
+                if user == "flaky" and DROPS["left"] == 1:
+                    DROPS["left"] -= 1
+                    return
             elif cmd.startswith("LOGOUT"):
                 self.send(f"* BYE\r\n{tag} OK done\r\n")
                 return

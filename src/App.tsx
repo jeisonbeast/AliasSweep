@@ -37,8 +37,9 @@ function specLabel(s: Spec): string {
     case "describe": return `Describing aliases for ${s.label}`;
     case "deleteAliases": return s.emails.length === 1 ? `Deleting ${s.emails[0]}` : `Deleting ${plural(s.emails.length, "alias", "aliases")}`;
     case "breachCheck":
-      return !s.emails ? "Checking your addresses for breaches"
-        : s.emails.length === 1 ? `Checking ${s.emails[0]} for breaches` : `Checking ${plural(s.emails.length, "address", "addresses")} for breaches`;
+      // Kept short: it shares the sidebar with whatever else is running.
+      return !s.emails ? "Breach check"
+        : s.emails.length === 1 ? `Breach check: ${s.emails[0]}` : `Breach check: ${plural(s.emails.length, "address", "addresses")}`;
   }
 }
 
@@ -60,10 +61,19 @@ function leftOver(): Spec[] {
   }
 }
 
-/** A task waiting its turn or running. Tasks run one at a time, in order. */
+/**
+ * Tasks run one at a time, in order, within a lane. Mail work shares the main
+ * lane. Checking addresses for breaches takes hours and touches no mail, so it
+ * has a lane of its own and never holds up a move to Trash.
+ */
+type Lane = "main" | "background";
+const laneOf = (s: Spec): Lane => (s.do === "breachCheck" ? "background" : "main");
+
+/** A task waiting its turn or running. */
 interface Job {
   id: number;
   label: string;
+  lane: Lane;
   /** Set for tasks that can be picked up after a restart. */
   spec?: Spec;
   /** "scan" jobs are not queued twice. */
@@ -116,7 +126,11 @@ export default function App() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [jobs, setJobs] = useState<{
     current: string | null; startedAt: number; stopping: boolean; waiting: { id: number; label: string }[];
-  }>({ current: null, startedAt: 0, stopping: false, waiting: [] });
+    background: { label: string; stopping: boolean } | null;
+  }>({ current: null, startedAt: 0, stopping: false, waiting: [], background: null });
+  const bgQueue = useRef<Job[]>([]);
+  const bgRunning = useRef<Job | null>(null);
+  const [bgProgress, setBgProgress] = useState<Progress | null>(null);
   const [lastResults, setLastResults] = useState<UnsubscribeResult[] | null>(null);
   const queue = useRef<Job[]>([]);
   const running = useRef<Job | null>(null);
@@ -189,7 +203,8 @@ export default function App() {
   useEffect(() => {
     let last = "";
     return onProgress((p) => {
-      setProgress(p);
+      // Breach checks report to their own line; everything else to the main one.
+      if (p.phase === "breaches") setBgProgress(p); else setProgress(p);
       // Log folder changes and finished counts, not every tick.
       const line = p.phase === "folder" ? `folder ${p.done + 1}/${p.total}: ${p.folder}`
         : p.total > 0 && (p.done === 0 || p.done === p.total) ? `${p.phase} ${p.done}/${p.total} ${p.folder}` : "";
@@ -269,33 +284,38 @@ export default function App() {
   // Tasks left from last time stay on record until the user decides about them.
   const leftover = useRef<Spec[]>(leftOver());
   const publishJobs = useCallback(() => {
-    const live = [running.current, ...queue.current].flatMap((j) => (j?.spec ? [j.spec] : []));
+    const all = [running.current, ...queue.current, bgRunning.current, ...bgQueue.current];
+    const live = all.flatMap((j) => (j?.spec ? [j.spec] : []));
     remember("queue", JSON.stringify([...leftover.current, ...live]));
     setJobs({
       current: running.current?.label ?? null,
       startedAt: running.current?.startedAt ?? 0,
       stopping: !!running.current?.stopping,
-      waiting: queue.current.map((j) => ({ id: j.id, label: j.label })),
+      waiting: [...queue.current, ...bgQueue.current].map((j) => ({ id: j.id, label: j.label })),
+      background: bgRunning.current ? { label: bgRunning.current.label, stopping: !!bgRunning.current.stopping } : null,
     });
-    api.setPending(queue.current.length + (running.current ? 1 : 0)).catch(() => {});
+    api.setPending(all.filter(Boolean).length).catch(() => {});
   }, []);
 
   // Always points at the newest loadList, so a finishing task refreshes what is on screen now.
   const reload = useRef(loadList);
   reload.current = loadList;
 
-  const pump = useCallback(async () => {
-    if (running.current) return;
-    const job = queue.current.shift();
+  const pump = useCallback(async (lane: Lane = "main") => {
+    const slot = lane === "background" ? bgRunning : running;
+    const line = lane === "background" ? bgQueue : queue;
+    const clear = lane === "background" ? setBgProgress : setProgress;
+    if (slot.current) return;
+    const job = line.current.shift();
     if (!job) return publishJobs();
-    running.current = job;
+    slot.current = job;
     job.startedAt = Date.now();
     record(`START ${job.label}`);
-    setProgress(null);
+    clear(null);
     publishJobs();
     const abandoned = new Promise<void>((resolve) => { job.abandon = resolve; });
     const ran = job
-      .run((label) => { if (running.current === job) { job.label = label; publishJobs(); } }, job.id)
+      .run((label) => { if (slot.current === job) { job.label = label; publishJobs(); } }, job.id)
       .catch((e) => {
         if (errorText(e) === "Stopped.") notify("Stopped. What was already done stays done.");
         else notify(errorText(e), true);
@@ -304,23 +324,24 @@ export default function App() {
     // come back, `abandoned` lets the queue carry on without it.
     await Promise.race([ran, abandoned]);
     record(`END ${job.label} after ${Math.round((Date.now() - (job.startedAt ?? Date.now())) / 1000)}s${job.stopping ? " (stopped)" : ""}`);
-    running.current = null;
-    setProgress(null);
+    slot.current = null;
+    clear(null);
     job.finished();
     await reload.current().catch(() => {});
     publishJobs();
-    pump();
+    pump(lane);
   }, [publishJobs, notify, record]);
 
   /** Stops the task in progress. If it doesn't come back promptly, the next task starts anyway. */
-  const stopRunning = () => {
-    const job = running.current;
+  const stopRunning = (lane: Lane = "main") => {
+    const slot = lane === "background" ? bgRunning : running;
+    const job = slot.current;
     if (!job || job.stopping) return;
     job.stopping = true;
     publishJobs();
     api.cancelTask(job.id).catch(() => {});
     window.setTimeout(() => {
-      if (running.current !== job) return;
+      if (slot.current !== job) return;
       job.abandon?.();
       notify("That task was slow to stop, so the next one has started. The stuck one gives up by itself within two minutes.");
     }, 6000);
@@ -335,16 +356,20 @@ export default function App() {
     label: string, task: (say: (label: string) => void, taskId: number) => Promise<void>, kind?: string, spec?: Spec,
   ) =>
     new Promise<void>((finished) => {
-      const all = [...queue.current, ...(running.current ? [running.current] : [])];
+      const lane: Lane = spec ? laneOf(spec) : "main";
+      const line = lane === "background" ? bgQueue : queue;
+      const slot = lane === "background" ? bgRunning : running;
+      const all = [...line.current, ...(slot.current ? [slot.current] : [])];
       if (kind && all.some((j) => j.kind === kind)) return finished();
-      queue.current.push({ id: nextJobId.current++, label, kind, spec, run: task, finished });
+      line.current.push({ id: nextJobId.current++, label, lane, kind, spec, run: task, finished });
       publishJobs();
-      pump();
+      pump(lane);
     });
 
   const cancelWaiting = (id: number | null) => {
-    const drop = queue.current.filter((j) => id === null || j.id === id);
+    const drop = [...queue.current, ...bgQueue.current].filter((j) => id === null || j.id === id);
     queue.current = queue.current.filter((j) => !drop.includes(j));
+    bgQueue.current = bgQueue.current.filter((j) => !drop.includes(j));
     drop.forEach((j) => j.finished());
     publishJobs();
   };
@@ -520,7 +545,9 @@ export default function App() {
   /** Queues a written-down task. */
   const runSpec = (s: Spec) => {
     setChecked(new Set());
-    return work(specLabel(s), (say, taskId) => perform(s, say, taskId), undefined, s);
+    // Asking for the full breach check twice would only queue the same work again.
+    const once = s.do === "breachCheck" && !s.emails ? "breaches-all" : undefined;
+    return work(specLabel(s), (say, taskId) => perform(s, say, taskId), once, s);
   };
 
   const toggleAlias = (alias: string, enable: boolean) =>
@@ -715,7 +742,9 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar accounts={accounts} instances={instances} selected={accountId} busy={busy} progress={progress}
-        startedAt={jobs.startedAt} stopping={jobs.stopping} onStop={stopRunning}
+        startedAt={jobs.startedAt} stopping={jobs.stopping} onStop={() => stopRunning("main")}
+        background={jobs.background && { ...jobs.background, progress: bgProgress }}
+        onStopBackground={() => stopRunning("background")}
         waiting={jobs.waiting} onCancelWaiting={cancelWaiting} onSettings={() => setDialog({ kind: "settings" })}
         scanQueued={!!busy && (busy.startsWith("Scanning") || busy === "Checking for new mail")}
         hasResults={!!lastResults} onShowResults={() => lastResults && setDialog({ kind: "results", results: lastResults })}
@@ -919,7 +948,7 @@ export default function App() {
           }} />
       )}
       {dialog?.kind === "quit" && (
-        <ConfirmQuit tasks={jobs.waiting.length + (busy ? 1 : 0)} onClose={() => setDialog(null)} onQuit={() => api.quit()} />
+        <ConfirmQuit tasks={jobs.waiting.length + (busy ? 1 : 0) + (jobs.background ? 1 : 0)} onClose={() => setDialog(null)} onQuit={() => api.quit()} />
       )}
       {dialog?.kind === "settings" && (
         <SettingsDialog settings={settings} version={appVersion} onClose={() => setDialog(null)} onChange={changeSetting}

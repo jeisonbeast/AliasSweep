@@ -414,3 +414,6 @@ input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; margin:
 .dot { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: var(--danger); vertical-align: 1px; }
 .breach li span { color: var(--ink); font-size: 13px; }
 .breach li strong + span { color: var(--muted); font-size: 12px; }
+.status-bg { padding-top: 6px; }
+.status + .status-bg { border-top: 1px solid var(--line); margin-top: 2px; }
+.status-note { flex: none; color: var(--faint); }

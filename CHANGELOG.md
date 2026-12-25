@@ -3,6 +3,24 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.8.0-beta.3
+
+Moving mail to Trash no longer sits there without a word.
+
+- The breach check runs alongside other tasks instead of in front of them. It
+  takes hours for a few thousand addresses, and in beta 2 a move to Trash
+  started after it had to wait for it to finish. Now both run at once, each
+  with its own line and Stop button in the sidebar.
+- When the mail server is slow to answer, the status line says so and counts
+  the seconds, and says when a dropped connection is signing in again. Before,
+  the count just stopped moving.
+- If the server answers nothing for five minutes, the move stops and explains,
+  instead of waiting indefinitely. What was moved stays moved, and running it
+  again carries on with the rest.
+- After a dropped connection the app first asks the server which emails of the
+  interrupted batch are still there, so it doesn't repeat a move that had
+  already gone through, and it restarts with smaller batches.
+
 ## 0.8.0-beta.2
 
 - Leak alerts. After each check for new mail, an alias that was already in use

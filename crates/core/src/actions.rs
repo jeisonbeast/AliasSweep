@@ -7,6 +7,7 @@ use crate::{db, stop_if, Cancel};
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -109,25 +110,38 @@ fn connection_trouble(e: &anyhow::Error) -> bool {
     })
 }
 
+/// What a connection tells the thread that owns the database and the progress line.
+enum Report {
+    Moved(String, Vec<u32>),
+    /// Something worth showing while nothing is moving, such as signing in again.
+    Note(String),
+    Failed(anyhow::Error),
+}
+
 struct Job<'a> {
     acc: &'a Account,
     password: &'a str,
     trash: &'a str,
     list: &'a Mutex<VecDeque<(String, u32)>>,
-    moved: mpsc::Sender<Result<(String, Vec<u32>)>>,
+    report: mpsc::Sender<Report>,
     cancel: Cancel<'a>,
 }
 
 /// One connection working through the shared list until it is empty: take a
 /// batch, move it, report it, repeat. A batch that fails goes back on the list.
-fn session(job: &Job, progressed: &mut bool) -> Result<()> {
+/// `after_drop` is set when this connection is a replacement for one that was
+/// lost: it starts gently, and first asks the server which messages of its
+/// batch are still there, because the lost connection's last move may have gone
+/// through even though its answer never arrived.
+fn session(job: &Job, progressed: &mut bool, after_drop: bool) -> Result<()> {
     let mut s: MailSession = imap_client::connect(job.acc, job.password)?;
     let caps = s.capabilities()?;
     let can_move = caps.has_str("MOVE");
     let uidplus = caps.has_str("UIDPLUS");
     drop(caps);
     let mut selected = String::new();
-    let mut batch = FIRST_BATCH;
+    let mut batch = if after_drop { SMALLEST_BATCH } else { FIRST_BATCH };
+    let mut recheck = after_drop;
     loop {
         stop_if(job.cancel)?;
         // Take the next run of messages that sit in the same folder.
@@ -146,8 +160,18 @@ fn session(job: &Job, progressed: &mut bool) -> Result<()> {
                 s.select(&folder).map_err(|e| anyhow!(e).context(format!("While opening the folder \"{folder}\"")))?;
                 selected = folder.clone();
             }
-            let set = uid_sets(&uids, usize::MAX).remove(0).0;
             let mut go = || -> Result<()> {
+                let mut todo = uids.clone();
+                if recheck {
+                    let set = uid_sets(&todo, usize::MAX).remove(0).0;
+                    let still_there = s.uid_search(format!("UID {set}"))?;
+                    todo.retain(|uid| still_there.contains(uid));
+                    recheck = false;
+                }
+                if todo.is_empty() {
+                    return Ok(());
+                }
+                let set = uid_sets(&todo, usize::MAX).remove(0).0;
                 if can_move {
                     s.uid_mv(&set, job.trash)?;
                 } else {
@@ -179,7 +203,7 @@ fn session(job: &Job, progressed: &mut bool) -> Result<()> {
             batch = (batch / 2).max(SMALLEST_BATCH);
         }
         *progressed = true;
-        let _ = job.moved.send(Ok((folder, uids)));
+        let _ = job.report.send(Report::Moved(folder, uids));
     }
     let _ = s.logout();
     Ok(())
@@ -190,20 +214,27 @@ fn worker(job: Job) {
     let mut drops = 0;
     loop {
         let mut progressed = false;
-        let Err(e) = session(&job, &mut progressed) else { return };
+        let Err(e) = session(&job, &mut progressed, drops > 0) else { return };
         if progressed {
             drops = 0;
         }
         drops += 1;
-        let retry = connection_trouble(&e)
-            && drops <= RECONNECTS
-            && crate::pause(job.cancel, Duration::from_secs(2 * drops as u64)).is_ok();
-        if !retry {
-            let _ = job.moved.send(Err(e));
+        let retry = connection_trouble(&e) && drops <= RECONNECTS && !(job.cancel)();
+        if retry {
+            let _ = job.report.send(Report::Note("Signing in again".into()));
+        }
+        if !retry || crate::pause(job.cancel, Duration::from_secs(2 * drops as u64)).is_err() {
+            let _ = job.report.send(Report::Failed(e));
             return;
         }
     }
 }
+
+/// With nothing moved for this long, the status line says the server is slow.
+const QUIET: Duration = Duration::from_secs(20);
+/// With nothing moved for this long, the job stops and says so, instead of
+/// sitting there. What was moved stays moved; the rest can be run again.
+const STALLED: Duration = Duration::from_secs(300);
 
 struct AccountPlan {
     acc: Account,
@@ -275,19 +306,49 @@ pub fn delete(
         items.sort();
         let workers = connections.clamp(1, MAX_WORKERS).min(items.len().div_ceil(FIRST_BATCH)).max(1);
         let list = Mutex::new(VecDeque::from(items));
-        let (tx, rx) = mpsc::channel::<Result<(String, Vec<u32>)>>();
+        let (tx, rx) = mpsc::channel::<Report>();
         let mut failure: Option<anyhow::Error> = None;
+        // Set when the server has gone quiet for too long: the connections stop at their next step.
+        let gave_up = AtomicBool::new(false);
+        let stop = || cancel() || gave_up.load(Ordering::Relaxed);
 
         std::thread::scope(|scope| -> Result<()> {
             for _ in 0..workers {
-                let job = Job { acc: &acc, password: &password, trash: &trash, list: &list, moved: tx.clone(), cancel };
+                let job = Job { acc: &acc, password: &password, trash: &trash, list: &list, report: tx.clone(), cancel: &stop };
                 scope.spawn(move || worker(job));
             }
             drop(tx);
             // This thread owns the database and the progress line; the workers only talk to the mail server.
-            for message in rx {
-                match message {
-                    Ok((folder, uids)) => {
+            let mut last_move = Instant::now();
+            loop {
+                let report = match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(report) => report,
+                    // Every connection has finished.
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // Nothing has come back for a while. Say so, so a slow server doesn't look like a frozen app.
+                        let quiet = last_move.elapsed();
+                        if quiet >= STALLED && !gave_up.swap(true, Ordering::Relaxed) {
+                            failure = Some(anyhow!(
+                                "The mail server stopped answering for {} minutes, so this stopped. The rest is still where \
+                                 it was: run it again in a few minutes. With Proton Mail Bridge this usually means it is \
+                                 still sending earlier changes to Proton.",
+                                STALLED.as_secs() / 60
+                            ));
+                        }
+                        if quiet >= QUIET {
+                            let note = if gave_up.load(Ordering::Relaxed) {
+                                "Server not answering, stopping".to_string()
+                            } else {
+                                format!("Mail server is slow, {} s", quiet.as_secs())
+                            };
+                            progress(Progress { account_id: acc.id, phase: "delete-wait".into(), folder: note, done, total });
+                        }
+                        continue;
+                    }
+                };
+                match report {
+                    Report::Moved(folder, uids) => {
                         let dbtx = conn.transaction()?;
                         let mut count = 0u64;
                         for uid in uids {
@@ -299,9 +360,13 @@ pub fn delete(
                         db::bump(&dbtx, "trashed", count)?;
                         dbtx.commit()?;
                         done += count;
+                        last_move = Instant::now();
                         progress(Progress { account_id: acc.id, phase: "delete".into(), folder, done, total });
                     }
-                    Err(e) => {
+                    Report::Note(note) => {
+                        progress(Progress { account_id: acc.id, phase: "delete-wait".into(), folder: note, done, total });
+                    }
+                    Report::Failed(e) => {
                         // Keep the first real error; a "stopped" is only reported if nothing else went wrong.
                         if failure.as_ref().map(crate::was_stopped).unwrap_or(true) {
                             failure = Some(e);
