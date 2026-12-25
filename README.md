@@ -61,6 +61,21 @@ It runs on your own computer. macOS, Windows and Linux.
 - **Describes your aliases.** Put a description on an alias, or on hundreds at
   once, using the service's name, its website or your own words. It is saved at
   SimpleLogin or addy.io, so you see it there too.
+- **Clears out old mail and keeps the rest.** Move only what is older than a
+  year (or a month, or five years) to Trash, or everything except the newest
+  few. The dialog counts what will go before you agree to it.
+- **Lets you look first.** Click an email's subject to read it as plain text
+  before deciding. It is fetched for that moment and not kept.
+- **Finds the aliases nothing writes to.** Aliases your alias service lists
+  that never show up in your mail get their own view, where you can switch
+  them off or delete them, one or many.
+- **Shows what takes the space.** Sort by size to find the heavy senders.
+- **Leaves alone what you marked Keep.** A wide sweep skips kept services
+  unless you say otherwise.
+- **Remembers unfinished work.** Close the app in the middle of a long job and
+  it offers to carry on next time.
+- **Exports your list.** One CSV line per service and alias: a record of which
+  address you gave to which company.
 - **Works with any IMAP mailbox.** Proton Mail (through Bridge), Gmail, iCloud,
   Fastmail, your own server.
 - **Updates itself.** When a new version is published here, the app offers to
@@ -71,7 +86,9 @@ It runs on your own computer. macOS, Windows and Linux.
 I wrote this for my own mail, so it is built the way I would want it:
 
 - There is no account, no server of mine, and no tracking.
-- It only downloads message headers. It never reads the body of an email.
+- It only downloads message headers. The body of an email is read in one case:
+  when you click that email to look at it. It is shown as plain text, with no
+  pictures or links loaded, and is not saved.
 - Passwords and API keys go in your system keychain, not in a file.
 - The index is a SQLite file in the app's data folder on your machine.
 - For aliased mail it only uses the unsubscribe link your alias service

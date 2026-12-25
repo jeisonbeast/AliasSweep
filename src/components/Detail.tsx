@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import type { AliasDetail, Mark, MessageRow, Pair, ServiceDetail, Target } from "../lib/types";
-import { day, n, plural, remember, remembered, splitAddress } from "../lib/format";
+import { day, n, plural, remember, remembered, size, splitAddress } from "../lib/format";
 import { Monogram } from "./Monogram";
 import { ChevronIcon, CopyIcon, TrashIcon } from "./Icons";
 
@@ -19,6 +19,10 @@ export interface Actions {
   onDescribe: (alias: string, current: string | null, from: { name: string; domain: string } | null) => void;
   onDescribeMany: (targets: Target[], label: string, aliases: number) => void;
   onCopy: (text: string) => void;
+  /** Open one email to look at it. */
+  onRead: (message: MessageRow) => void;
+  /** Delete aliases at the alias service. `emails` is how much mail they hold here. */
+  onDeleteAliases: (aliases: string[], emails: number) => void;
 }
 
 interface ServiceProps extends Actions {
@@ -44,7 +48,10 @@ export function ServiceDetailView(p: ServiceProps) {
         <Monogram name={d.name} domain={d.domain} large />
         <div className="detail-title">
           <h1>{d.name}</h1>
-          <p>{plural(d.messages, "email")} to {plural(d.aliases.length, "alias", "aliases")} from {d.domain}</p>
+          <p>
+            {plural(d.messages, "email")} to {plural(d.aliases.length, "alias", "aliases")} from {d.domain}
+            {d.bytes > 0 && <span className="weight">{size(d.bytes)}</span>}
+          </p>
         </div>
         <div className="detail-actions">
           <button className="btn btn-primary" disabled={p.disabled || !canUnsub}
@@ -127,6 +134,9 @@ export function AliasDetailView(p: AliasProps) {
   const [local, host] = splitAddress(d.alias);
   const canUnsub = d.services.some((s) => s.canUnsubscribe);
   const whole: Target[] = [{ alias: d.alias }];
+  // Known to an alias service but with no mail here: there is nothing to unsubscribe from or move.
+  const idle = d.services.length === 0;
+  const serviceName = d.aliasService === "addy" ? "addy.io" : "SimpleLogin";
 
   return (
     <section className="detail" aria-label={d.alias}>
@@ -140,16 +150,19 @@ export function AliasDetailView(p: AliasProps) {
             </button>
           </h1>
           <p>
-            {plural(d.messages, "email")} from {plural(d.services.length, "service")}
+            {idle ? `A ${serviceName} alias with no mail here` : `${plural(d.messages, "email")} from ${plural(d.services.length, "service")}`}
             {d.slNote ? `, noted "${d.slNote}"` : ""}
+            {!idle && d.bytes > 0 && <span className="weight">{size(d.bytes)}</span>}
             {d.slEnabled === false && <span className="tag tag-off tag-inline">Alias off</span>}
           </p>
         </div>
         <div className="detail-actions">
-          <button className="btn btn-primary" disabled={p.disabled || !canUnsub}
-            onClick={() => p.onUnsubscribe(whole, d.alias, d.services.length)}>
-            {d.services.length > 1 ? "Unsubscribe all" : "Unsubscribe"}
-          </button>
+          {!idle && (
+            <button className="btn btn-primary" disabled={p.disabled || !canUnsub}
+              onClick={() => p.onUnsubscribe(whole, d.alias, d.services.length)}>
+              {d.services.length > 1 ? "Unsubscribe all" : "Unsubscribe"}
+            </button>
+          )}
           {d.slEnabled !== null && (
             <button className="btn" disabled={p.disabled}
               title="Switches the alias at your alias service. An alias that is off receives nothing."
@@ -157,9 +170,11 @@ export function AliasDetailView(p: AliasProps) {
               {d.slEnabled ? "Turn off alias" : "Turn alias back on"}
             </button>
           )}
-          <button className="btn btn-danger" disabled={p.disabled} onClick={() => p.onDelete(whole, d.alias, d.messages)}>
-            Move to Trash
-          </button>
+          {!idle && (
+            <button className="btn btn-danger" disabled={p.disabled} onClick={() => p.onDelete(whole, d.alias, d.messages)}>
+              Move to Trash
+            </button>
+          )}
         </div>
       </header>
 
@@ -176,7 +191,23 @@ export function AliasDetailView(p: AliasProps) {
             {d.slNote ? "Edit description" : "Add a description"}
           </button>
         )}
+        {d.slEnabled !== null && (
+          <button className="pill pill-danger" title={`Delete this alias at ${serviceName}. It stops receiving mail for good.`}
+            onClick={() => p.onDeleteAliases([d.alias], d.messages)}>
+            Delete alias
+          </button>
+        )}
       </div>
+
+      {idle && (
+        <div className="idle">
+          <h2>No mail was found for this alias</h2>
+          <p>
+            Either it was never used, or its mail sits somewhere AliasSweep doesn't scan: Trash, Spam, or a folder you
+            switched off. If you no longer need the alias, turn it off to pause it or delete it for good.
+          </p>
+        </div>
+      )}
 
       {d.services.length > 1 && (
         <p className="notice">
@@ -185,10 +216,14 @@ export function AliasDetailView(p: AliasProps) {
         </p>
       )}
 
-      <h2 className="section-title">
-        {d.services.length > 1 ? `The ${d.services.length} services writing to this alias` : "The service writing to this alias"}
-      </h2>
-      <PairList pairs={d.services} mode="service" actions={p} resetKey={d.alias} />
+      {!idle && (
+        <>
+          <h2 className="section-title">
+            {d.services.length > 1 ? `The ${d.services.length} services writing to this alias` : "The service writing to this alias"}
+          </h2>
+          <PairList pairs={d.services} mode="service" actions={p} resetKey={d.alias} />
+        </>
+      )}
     </section>
   );
 }
@@ -324,7 +359,9 @@ function PairRow({ x, mode, peak, open, actions: p, messages, order, onOrder, on
         <ul className="messages">
           {messages.map((m) => (
             <li key={m.id} className={m.seen ? "" : "is-unread"}>
-              <span className="msg-subject">{m.subject || "No subject"}</span>
+              <button className="msg-subject msg-open" onClick={() => p.onRead(m)} title="Read this email">
+                {m.subject || "No subject"}
+              </button>
               <span className="msg-date">{day(m.date)}</span>
               <button className="icon-btn" disabled={p.disabled} onClick={() => p.onDeleteMessage(m.id)}
                 aria-label={`Move "${m.subject}" to Trash`} title="Move to Trash"><TrashIcon /></button>

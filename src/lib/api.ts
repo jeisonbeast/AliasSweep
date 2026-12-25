@@ -2,8 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { listeners, mock } from "./mock";
 import type {
-  Account, Activity, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Progress, ServiceDetail, ServiceSummary,
-  SlInstance, Stats, SwitchResult, Target, UnsubscribeResult, UpdateInfo,
+  Account, Activity, AliasDetail, AliasSummary, DeleteOptions, DeletePreview, Folder, Mark, MessagePreview, MessageRow,
+  Progress, ServiceDetail, ServiceSummary, SlInstance, Stats, SwitchResult, Target, UnsubscribeResult, UpdateInfo,
 } from "./types";
 
 /** True inside the desktop app; false when the UI runs in a plain browser with sample data. */
@@ -51,8 +51,19 @@ export const api = {
   ) => call<SwitchResult>("sl_describe_aliases", { accountId, targets, style, custom, onlyEmpty, taskId }),
   slBlockSender: (service: string, alias: string, blocked: boolean) =>
     call<number>("sl_block_sender", { service, alias, blocked }),
-  deleteMail: (accountId: number | null, targets: Target[], messageIds: number[], taskId: number) =>
-    call<number>("delete_mail", { accountId, targets, messageIds, taskId }),
+  deleteMail: (accountId: number | null, targets: Target[], messageIds: number[], taskId: number, options: DeleteOptions = {}) =>
+    call<number>("delete_mail", { accountId, targets, messageIds, taskId, options }),
+  /** What a move to Trash would do with these options, without doing it. */
+  previewDelete: (accountId: number | null, targets: Target[], options: DeleteOptions) =>
+    call<DeletePreview>("preview_delete", { accountId, targets, options }),
+  /** Reads one email's text from the mailbox. Nothing is stored. */
+  readMessage: (id: number) => call<MessagePreview>("read_message", { id }),
+  /** Aliases the alias services list that no scanned mail was sent to. */
+  listUnusedAliases: (search: string) => call<AliasSummary[]>("list_unused_aliases", { search }),
+  slDeleteAliases: (emails: string[], taskId: number) => call<SwitchResult>("sl_delete_aliases", { emails, taskId }),
+  /** Saves a spreadsheet of services and aliases; resolves to where it went. */
+  exportCsv: (accountId: number | null) => call<string>("export_csv", { accountId }),
+  showExport: (path: string) => call<void>("show_export", { path }),
   unsubscribe: (accountId: number | null, targets: Target[], taskId: number) =>
     call<UnsubscribeResult[]>("unsubscribe", { accountId, targets, taskId }),
   openUrl: (url: string) => call<void>("open_url", { url }),

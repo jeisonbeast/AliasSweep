@@ -449,6 +449,20 @@ pub fn set_aliases_enabled(
             let (alias, on, kind) = row?;
             found.insert(alias, (on, kind));
         }
+        // An alias named on its own counts even when no scanned mail was sent to it.
+        if let (None, Some(alias)) = (&t.domain, &t.alias) {
+            let known: Option<(bool, String)> = conn
+                .query_row(
+                    "SELECT a.enabled, i.kind FROM sl_aliases a JOIN sl_instances i ON i.id=a.instance_id \
+                     WHERE a.email=? LIMIT 1",
+                    [alias.to_lowercase()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            if let Some(v) = known {
+                found.entry(alias.to_lowercase()).or_insert(v);
+            }
+        }
     }
     let todo: Vec<(&String, &String)> = found.iter().filter(|(_, v)| v.0 != enabled).map(|(a, v)| (a, &v.1)).collect();
     let mut result =
@@ -463,6 +477,79 @@ pub fn set_aliases_enabled(
         }
         match set_alias_enabled(conn, alias, enabled, key_for) {
             Ok(_) => result.changed += 1,
+            Err(e) => {
+                result.stopped = Some(e.to_string());
+                break;
+            }
+        }
+        step(result.changed, total);
+    }
+    result.remaining = total - result.changed;
+    Ok(result)
+}
+
+// ---------- deleting an alias ----------
+
+/// Deletes an alias at its alias service and forgets it here. What "deleted"
+/// means is the service's business: SimpleLogin moves it to its own trash
+/// unless the account is set to delete at once, and addy.io keeps it restorable.
+pub fn delete_alias(conn: &Connection, email: &str, key_for: &dyn Fn(i64) -> Result<String>) -> Result<()> {
+    let email = email.to_lowercase();
+    let owned = owner_of(conn, &email)?;
+    let remote = remote_for(conn, owned.instance_id, &key_for(owned.instance_id)?, &crate::never)?;
+    let path = match remote.kind {
+        Kind::SimpleLogin => format!("/api/aliases/{}", owned.alias_id),
+        Kind::Addy => format!("/api/v1/aliases/{}", owned.remote_id.clone().unwrap_or_default()),
+    };
+    match remote.send(&Call::Delete, &path) {
+        Ok(_) => {}
+        // Already gone there: all that is left is to forget it here.
+        Err(ureq::Error::StatusCode(404)) => {}
+        Err(e) => return Err(remote.error(e)),
+    }
+    conn.execute("DELETE FROM sl_aliases WHERE instance_id=? AND email=?", params![owned.instance_id, email])?;
+    conn.execute("DELETE FROM alias_marks WHERE alias=?", [&email])?;
+    crate::db::bump(conn, "aliases_deleted", 1)?;
+    Ok(())
+}
+
+/// Deletes many aliases, pacing itself to the services' limits. Aliases that
+/// aren't in a linked account are skipped. Stops early, and says why, on the
+/// first failure, keeping what was done.
+pub fn delete_aliases(
+    conn: &Connection,
+    emails: &[String],
+    key_for: &dyn Fn(i64) -> Result<String>,
+    step: &dyn Fn(u64, u64),
+    cancel: crate::Cancel,
+) -> Result<SwitchResult> {
+    let mut todo: Vec<(String, String)> = Vec::new();
+    for email in emails {
+        let email = email.to_lowercase();
+        let kind: Option<String> = conn
+            .query_row(
+                "SELECT i.kind FROM sl_aliases a JOIN sl_instances i ON i.id=a.instance_id WHERE a.email=? LIMIT 1",
+                [&email],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(kind) = kind {
+            if !todo.iter().any(|(e, _)| e == &email) {
+                todo.push((email, kind));
+            }
+        }
+    }
+    let total = todo.len() as u64;
+    let mut result = SwitchResult { changed: 0, already: emails.len() as u64 - total, remaining: 0, stopped: None };
+    step(0, total);
+    for (i, (email, kind)) in todo.iter().enumerate() {
+        let gap = if kind == "addy" { ADDY_PAUSE } else { SL_PAGE_PAUSE };
+        if cancel() || (i > 0 && crate::pause(cancel, gap).is_err()) {
+            result.stopped = Some("You stopped it.".into());
+            break;
+        }
+        match delete_alias(conn, email, key_for) {
+            Ok(()) => result.changed += 1,
             Err(e) => {
                 result.stopped = Some(e.to_string());
                 break;

@@ -1,4 +1,5 @@
-//! Header-only mailbox sync. Message bodies are never downloaded.
+//! Header-only mailbox sync. Message bodies are not downloaded here; the only
+//! place one is read is `reader`, when the user opens a single email.
 
 use crate::imap_client::{self, uid_sets, MailSession};
 use crate::model::{Account, Progress};
@@ -15,12 +16,14 @@ const WANTED_FIELDS: &str = "From To Cc Reply-To Subject Date Message-ID Deliver
 List-Unsubscribe List-Unsubscribe-Post X-SimpleLogin-Type X-SimpleLogin-Envelope-To \
 X-SimpleLogin-Original-From X-AnonAddy-Original-Sender X-AnonAddy-Original-From-Header";
 const FETCH_CHUNK: usize = 250;
+/// Sizes alone are a tiny answer per message, so they are asked for in bigger runs.
+const SIZE_CHUNK: usize = 2000;
 
 fn fetch_query(only_wanted: bool) -> String {
     if only_wanted {
-        format!("(UID FLAGS BODY.PEEK[HEADER.FIELDS ({WANTED_FIELDS})])")
+        format!("(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({WANTED_FIELDS})])")
     } else {
-        "(UID FLAGS BODY.PEEK[HEADER])".to_string()
+        "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER])".to_string()
     }
 }
 
@@ -151,6 +154,38 @@ fn sync_folder(
         scan.summary.removed += gone.len() as u64;
     }
 
+    // Mail scanned before sizes were recorded: ask for the sizes alone, which is quick.
+    let unmeasured: Vec<u32> = {
+        let mut st = conn.prepare("SELECT uid FROM messages WHERE folder_id=? AND size IS NULL")?;
+        let v: Vec<u32> = st.query_map([folder_id], |r| r.get::<_, u32>(0))?.collect::<rusqlite::Result<_>>()?;
+        v.into_iter().filter(|uid| on_server.contains(uid)).collect()
+    };
+    let mut sized = 0u64;
+    for chunk in unmeasured.chunks(SIZE_CHUNK) {
+        stop_if(scan.cancel)?;
+        (scan.progress)(Progress {
+            account_id: acc.id,
+            phase: "sizes".into(),
+            folder: folder.to_string(),
+            done: sized,
+            total: unmeasured.len() as u64,
+        });
+        let set = uid_sets(chunk, usize::MAX).remove(0).0;
+        let fetched = s.uid_fetch(&set, "(UID RFC822.SIZE)")?;
+        let sizes: std::collections::HashMap<u32, i64> =
+            fetched.iter().filter_map(|f| Some((f.uid?, f.size? as i64))).collect();
+        let tx = conn.transaction()?;
+        for uid in chunk {
+            // A server that won't say gets 0, so the question isn't asked again on every scan.
+            tx.execute(
+                "UPDATE messages SET size=? WHERE folder_id=? AND uid=?",
+                params![sizes.get(uid).copied().unwrap_or(0), folder_id, uid],
+            )?;
+        }
+        tx.commit()?;
+        sized += chunk.len() as u64;
+    }
+
     let missing: Vec<u32> = on_server.difference(&stored).copied().collect();
     let total = missing.len() as u64;
     let mut done = 0u64;
@@ -174,8 +209,8 @@ fn sync_folder(
         {
             let mut ins = tx.prepare(
                 "INSERT OR REPLACE INTO messages (account_id, folder_id, uid, dedup_key, date, subject, \
-                 from_name, from_addr, sender_domain, service, alias, via_sl, unsub_http, unsub_mailto, unsub_one_click, seen) \
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                 from_name, from_addr, sender_domain, service, alias, via_sl, unsub_http, unsub_mailto, unsub_one_click, seen, size) \
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             )?;
             for f in fetched.iter() {
                 let (Some(uid), Some(raw)) = (f.uid, f.header()) else { continue };
@@ -188,7 +223,7 @@ fn sync_folder(
                 ins.execute(params![
                     acc.id, folder_id, uid, dedup, p.date.unwrap_or(0), p.subject, p.from_name, p.from_addr,
                     p.sender_domain, resolver.resolve(&p.sender_domain, &p.from_addr), p.alias, p.via_sl,
-                    p.unsub_http, p.unsub_mailto, p.unsub_one_click, seen
+                    p.unsub_http, p.unsub_mailto, p.unsub_one_click, seen, f.size.unwrap_or(0) as i64
                 ])?;
                 scan.summary.added += 1;
             }

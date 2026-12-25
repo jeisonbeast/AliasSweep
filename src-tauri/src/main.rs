@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use aliassweep_core::model::*;
-use aliassweep_core::{actions, db, simplelogin, sync, unsubscribe as unsub};
+use aliassweep_core::{actions, db, export, reader, simplelogin, sync, unsubscribe as unsub};
 use std::path::PathBuf;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -272,10 +272,12 @@ async fn delete_mail(
     account_id: Option<i64>,
     targets: Vec<Target>,
     message_ids: Vec<i64>,
+    options: Option<DeleteOptions>,
     task_id: Option<u64>,
 ) -> CmdResult<u64> {
     let path = state.db_path.clone();
     let stop = stopper(&state, task_id);
+    let options = options.unwrap_or_default();
     run(move || {
         let mut conn = db::connect(&path)?;
         // How many connections to use is the user's choice in Settings.
@@ -287,6 +289,7 @@ async fn delete_mail(
             account_id,
             &targets,
             &message_ids,
+            &options,
             &account_password,
             &|p| {
                 let _ = app.emit("progress", p);
@@ -296,6 +299,59 @@ async fn delete_mail(
         )
     })
     .await
+}
+
+/// Works out what a move to Trash would do, so the confirmation can say so.
+#[tauri::command]
+async fn preview_delete(
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    targets: Vec<Target>,
+    options: Option<DeleteOptions>,
+) -> CmdResult<DeletePreview> {
+    let path = state.db_path.clone();
+    run(move || actions::preview(&db::connect(&path)?, account_id, &targets, &options.unwrap_or_default())).await
+}
+
+/// Reads one email's text from its mailbox, to look at before deciding. Not stored.
+#[tauri::command]
+async fn read_message(state: State<'_, AppState>, id: i64) -> CmdResult<MessagePreview> {
+    let path = state.db_path.clone();
+    run(move || reader::read_message(&db::connect(&path)?, id, &account_password)).await
+}
+
+/// Saves the list of services and aliases as a spreadsheet file in the
+/// Downloads folder and returns where it went.
+#[tauri::command]
+async fn export_csv(app: AppHandle, state: State<'_, AppState>, account_id: Option<i64>) -> CmdResult<String> {
+    let path = state.db_path.clone();
+    let folder = app.path().download_dir().map_err(|e| format!("Couldn't find your Downloads folder: {e}"))?;
+    run(move || {
+        let csv = export::csv(&db::connect(&path)?, account_id)?;
+        let day = export::date(aliassweep_core::now());
+        // Never write over an earlier export.
+        let mut file = folder.join(format!("AliasSweep export {day}.csv"));
+        let mut n = 2;
+        while file.exists() {
+            file = folder.join(format!("AliasSweep export {day} ({n}).csv"));
+            n += 1;
+        }
+        // The leading mark tells spreadsheet apps the text is UTF-8.
+        std::fs::write(&file, format!("\u{FEFF}{csv}"))?;
+        Ok(file.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+/// Opens the folder an export was saved in. Only for files in Downloads.
+#[tauri::command]
+async fn show_export(app: AppHandle, path: String) -> CmdResult<()> {
+    let folder = app.path().download_dir().map_err(|e| e.to_string())?;
+    let file = PathBuf::from(&path);
+    if file.parent() != Some(folder.as_path()) || file.extension().and_then(|e| e.to_str()) != Some("csv") {
+        return Err("That isn't an AliasSweep export.".into());
+    }
+    open::that(folder).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -400,6 +456,40 @@ async fn sl_sync(app: AppHandle, state: State<'_, AppState>, instance_id: i64, t
 async fn sl_set_alias(state: State<'_, AppState>, email: String, enabled: bool) -> CmdResult<bool> {
     let path = state.db_path.clone();
     run(move || simplelogin::set_alias_enabled(&db::connect(&path)?, &email, enabled, &sl_key)).await
+}
+
+/// Aliases a linked alias service lists that no scanned mail was sent to.
+#[tauri::command]
+async fn list_unused_aliases(state: State<'_, AppState>, search: String) -> CmdResult<Vec<AliasSummary>> {
+    let path = state.db_path.clone();
+    run(move || db::list_unused_aliases(&db::connect(&path)?, &search)).await
+}
+
+/// Deletes aliases at their alias service.
+#[tauri::command]
+async fn sl_delete_aliases(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    emails: Vec<String>,
+    task_id: Option<u64>,
+) -> CmdResult<simplelogin::SwitchResult> {
+    let path = state.db_path.clone();
+    let stop = stopper(&state, task_id);
+    run(move || {
+        simplelogin::delete_aliases(
+            &db::connect(&path)?,
+            &emails,
+            &sl_key,
+            &|done, total| {
+                let _ = app.emit(
+                    "progress",
+                    Progress { account_id: 0, phase: "aliasDelete".into(), folder: String::new(), done, total },
+                );
+            },
+            &stop,
+        )
+    })
+    .await
 }
 
 // ---------- updates from GitHub releases ----------
@@ -641,6 +731,12 @@ fn main() {
             sl_describe_aliases,
             sl_set_aliases,
             list_aliases,
+            list_unused_aliases,
+            sl_delete_aliases,
+            preview_delete,
+            read_message,
+            export_csv,
+            show_export,
             alias_detail,
             set_mark,
             set_alias_mark,

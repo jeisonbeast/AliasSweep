@@ -38,6 +38,7 @@ function describe(pr: Progress | null): string {
   if (pr.phase === "folders") return "Reading the folder list";
   if (pr.phase === "folder") return `Folder ${n(pr.done + 1)} of ${n(pr.total)}: ${pr.folder}`;
   if (pr.total <= 0) return "Working";
+  if (pr.phase === "sizes") return `Measuring ${pr.folder}: ${n(pr.done)} of ${n(pr.total)}`;
   if (pr.phase === "update") return `${(pr.done / 1048576).toFixed(1)} of ${(pr.total / 1048576).toFixed(1)} MB`;
   return `${n(pr.done)} of ${n(pr.total)}${pr.folder ? ` in ${pr.folder}` : ""}`;
 }
@@ -103,6 +104,7 @@ export function Sidebar(p: Props) {
             <div><dt>Unsubscribed</dt><dd>{n(p.activity.unsubscribed)}</dd></div>
             {p.activity.sendersBlocked > 0 && <div><dt>Senders blocked</dt><dd>{n(p.activity.sendersBlocked)}</dd></div>}
             {p.activity.aliasesOff > 0 && <div><dt>Aliases turned off</dt><dd>{n(p.activity.aliasesOff)}</dd></div>}
+            {p.activity.aliasesDeleted > 0 && <div><dt>Aliases deleted</dt><dd>{n(p.activity.aliasesDeleted)}</dd></div>}
             <div className="tally-time"
               title={`An estimate of doing the same by hand: ${SECONDS.unsubscribe} seconds per unsubscribe, ${SECONDS.trash} seconds per email, ${SECONDS.senderBlock} per blocked sender and ${SECONDS.aliasOff} per alias.`}>
               <dt>Est. time saved</dt><dd>{duration(secondsSaved(p.activity))}</dd>
@@ -149,7 +151,7 @@ export function Sidebar(p: Props) {
                 </ul>
               </div>
             )}
-            <p className="queue-note">Closing the app cancels what hasn't started.</p>
+            <p className="queue-note">Close the app and it offers to carry on next time.</p>
           </div>
         )}
         <button className="btn btn-quiet btn-block" onClick={p.onSync} disabled={!p.accounts.length || p.scanQueued}>

@@ -3,6 +3,37 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.8.0-beta.1
+
+New
+
+- Move mail to Trash by age. The Trash dialog now offers "only mail older
+  than" (a month up to five years) and "everything except the newest" (1 to
+  100), and shows how many emails and how much space that is before you agree.
+- Read an email before deciding. Click its subject to see it as plain text.
+  It is fetched from your mailbox for that moment and not saved, and no
+  pictures or links are loaded.
+- Aliases with no mail. The Aliases view has a "No mail" list: aliases your
+  alias service knows about that nothing in your scanned folders was sent to.
+- Delete an alias at SimpleLogin or addy.io, one at a time or many, beside
+  turning it off.
+- Kept services are protected. When a selection or a whole alias is moved to
+  Trash, mail from services marked Keep is left alone unless you untick that.
+- Space. Each service and alias shows how much room its mail takes, and both
+  lists can be sorted by "Most space". Sizes are read on the next check for
+  new mail; nothing is downloaded again for it.
+- Export. Settings can save a CSV file to Downloads with one line per service
+  and alias.
+- Unfinished tasks survive closing the app. Next time it opens, it offers to
+  carry on with them.
+
+Fixed
+
+- On the smallest window, the buttons beside a service or alias ran off the
+  right edge. They now wrap.
+- Messages at the bottom of the window no longer cover the selection bar.
+- The line above the list no longer breaks awkwardly.
+
 ## 0.7.1-beta.2
 
 - Sort by "Oldest mail". Services and aliases can be listed by their oldest

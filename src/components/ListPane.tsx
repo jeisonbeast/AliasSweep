@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AliasSummary, Mark, ServiceSummary, Stats } from "../lib/types";
-import { day, n, plural, splitAddress, remember, remembered } from "../lib/format";
+import { day, n, plural, remember, remembered, size, splitAddress } from "../lib/format";
 import { Monogram } from "./Monogram";
 import { SearchIcon } from "./Icons";
 
 export type View = "services" | "aliases";
 type ServiceFilter = "review" | "multi" | "unsub" | "still" | "keep" | "done" | "all";
-type AliasFilter = "review" | "multi" | "off" | "done" | "all";
-const SERVICE_SORTS = ["mail", "aliases", "recent", "oldest", "name"] as const;
-const ALIAS_SORTS = ["services", "mail", "recent", "oldest", "name"] as const;
+type AliasFilter = "review" | "multi" | "off" | "unused" | "done" | "all";
+const SERVICE_SORTS = ["mail", "space", "aliases", "recent", "oldest", "name"] as const;
+const ALIAS_SORTS = ["services", "mail", "space", "recent", "oldest", "name"] as const;
 type ServiceSort = (typeof SERVICE_SORTS)[number];
 type AliasSort = (typeof ALIAS_SORTS)[number];
 
@@ -21,6 +21,10 @@ interface Props {
   onView: (v: View) => void;
   services: ServiceSummary[];
   aliases: AliasSummary[];
+  /** Aliases the alias services list that no scanned mail was sent to. */
+  unused: AliasSummary[];
+  /** Whether any alias service is linked (the "No mail" list needs one). */
+  linked: boolean;
   stats: Stats | null;
   search: string;
   selected: string | null;
@@ -38,6 +42,11 @@ interface Props {
   onDescribeChecked: () => void;
   onMarkChecked: (mark: Mark) => void;
   onMergeChecked: () => void;
+  /** How many emails the checked items hold; with none, mail actions are left out. */
+  checkedEmails: number;
+  /** How many of the checked aliases can be deleted at their alias service, and the action. */
+  deletable: number;
+  onDeleteAliasesChecked: () => void;
   /** Reports the keys currently listed, in the order shown. */
   onVisible: (keys: string[]) => void;
 }
@@ -49,7 +58,8 @@ const SERVICE_FILTERS: [ServiceFilter, string][] = [
   ["still", "Still mailing"], ["keep", "Kept"], ["done", "Done"], ["all", "Everything"],
 ];
 const ALIAS_FILTERS: [AliasFilter, string][] = [
-  ["review", "To review"], ["multi", "Several services"], ["off", "Switched off"], ["done", "Done"], ["all", "Everything"],
+  ["review", "To review"], ["multi", "Several services"], ["off", "Switched off"], ["unused", "No mail"],
+  ["done", "Done"], ["all", "Everything"],
 ];
 
 export function ListPane(p: Props) {
@@ -103,6 +113,7 @@ export function ListPane(p: Props) {
     };
     const by: Record<ServiceSort, (a: ServiceSummary, b: ServiceSummary) => number> = {
       mail: (a, b) => b.messages - a.messages,
+      space: (a, b) => b.bytes - a.bytes || b.messages - a.messages,
       aliases: (a, b) => b.aliases - a.aliases || b.messages - a.messages,
       recent: (a, b) => b.lastDate - a.lastDate,
       oldest: (a, b) => oldestFirst(a, b) || b.messages - a.messages,
@@ -116,18 +127,25 @@ export function ListPane(p: Props) {
       review: (a) => !a.mark,
       multi: (a) => a.services > 1 && !a.mark,
       off: (a) => a.slEnabled === false,
+      unused: () => true,
       done: (a) => a.mark === "done",
       all: () => true,
     };
+    // Aliases with no mail come from the alias service's own list; there is nothing to rank them by but the name.
+    // Marking one done takes it off this list, the same as everywhere else.
+    if (aFilter === "unused") return p.unused.filter((a) => !a.mark).sort((a, b) => a.alias.localeCompare(b.alias));
     const by: Record<AliasSort, (a: AliasSummary, b: AliasSummary) => number> = {
       services: (a, b) => b.services - a.services || b.messages - a.messages,
       mail: (a, b) => b.messages - a.messages,
+      space: (a, b) => b.bytes - a.bytes || b.messages - a.messages,
       recent: (a, b) => b.lastDate - a.lastDate,
       oldest: (a, b) => oldestFirst(a, b) || b.messages - a.messages,
       name: (a, b) => a.alias.localeCompare(b.alias),
     };
-    return p.aliases.filter(keep[aFilter]).sort(by[aSort]);
-  }, [p.aliases, aFilter, aSort]);
+    // "Done" and "Switched off" are about the alias itself, so they include aliases with no mail.
+    const pool = aFilter === "done" || aFilter === "off" ? [...p.aliases, ...p.unused] : p.aliases;
+    return pool.filter(keep[aFilter]).sort(by[aSort]);
+  }, [p.aliases, p.unused, aFilter, aSort]);
 
   useEffect(() => setShown(PAGE), [p.view, sFilter, aFilter, sSort, aSort, p.search]);
 
@@ -145,6 +163,8 @@ export function ListPane(p: Props) {
     rowsRef.current?.querySelector(".row.is-selected")?.scrollIntoView({ block: "nearest" });
   }, [p.selected, shown]);
   const total = keys.length;
+  const unusedView = !isServices && aFilter === "unused";
+  const bySpace = isServices ? sSort === "space" : aSort === "space";
   const allChecked = total > 0 && keys.every((k) => p.checked.has(k));
   const peak = Math.max(1, ...(isServices ? serviceRows : aliasRows).map((r) => r.messages));
   const still = p.services.filter((s) => s.mailAfterUnsubscribe > 0).length;
@@ -172,6 +192,7 @@ export function ListPane(p: Props) {
               </select>
               <select className="select" value={sSort} onChange={(e) => setSSort(e.target.value as ServiceSort)} aria-label="Sort by">
                 <option value="mail">Most mail</option>
+                <option value="space">Most space</option>
                 <option value="aliases">Most aliases</option>
                 <option value="recent">Newest mail</option>
                 <option value="oldest">Oldest mail</option>
@@ -183,9 +204,11 @@ export function ListPane(p: Props) {
               <select className="select" value={aFilter} onChange={(e) => setAFilter(e.target.value as AliasFilter)} aria-label="Show">
                 {ALIAS_FILTERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
-              <select className="select" value={aSort} onChange={(e) => setASort(e.target.value as AliasSort)} aria-label="Sort by">
+              <select className="select" value={aSort} onChange={(e) => setASort(e.target.value as AliasSort)} aria-label="Sort by"
+                disabled={unusedView} title={unusedView ? "Aliases with no mail are listed by name" : undefined}>
                 <option value="services">Most services</option>
                 <option value="mail">Most mail</option>
+                <option value="space">Most space</option>
                 <option value="recent">Newest mail</option>
                 <option value="oldest">Oldest mail</option>
                 <option value="name">Name</option>
@@ -200,13 +223,18 @@ export function ListPane(p: Props) {
           <input type="checkbox" checked={allChecked} disabled={!total}
             onChange={(e) => p.onCheck(keys, e.target.checked)} aria-label="Select all shown" />
         </label>
-        {p.stats && (
+        {unusedView ? (
+          <span>{plural(total, "alias", "aliases")} with no mail in the folders scanned</span>
+        ) : p.stats && (
           <span>
-            {plural(p.stats.messages, "email")} from {plural(p.stats.services, "service")}, sent
-            to {plural(p.stats.aliases, "address", "addresses")}
+            {plural(p.stats.messages, "email")} from {plural(p.stats.services, "service")} to {plural(p.stats.aliases, "address", "addresses")}
+            {p.stats.bytes > 0 && <span className="weight">{size(p.stats.bytes)}</span>}
           </span>
         )}
       </div>
+      {bySpace && !unusedView && p.stats && p.stats.messages > 0 && p.stats.bytes === 0 && (
+        <p className="list-note">Sizes are read during the next check for new mail.</p>
+      )}
 
       <ul className="rows" ref={rowsRef}>
         {isServices && serviceRows.slice(0, shown).map((s) => {
@@ -230,7 +258,8 @@ export function ListPane(p: Props) {
                     {s.mark === "done" && <span className="tag tag-done">Done</span>}
                   </span>
                   <span className="row-sub">
-                    {s.domain}, {sSort === "oldest" && s.firstDate ? `oldest ${day(s.firstDate, true)}` : `last ${day(s.lastDate, true)}`}
+                    {s.domain}, {sSort === "oldest" && s.firstDate ? `oldest ${day(s.firstDate, true)}`
+                      : sSort === "space" && s.bytes ? size(s.bytes) : `last ${day(s.lastDate, true)}`}
                   </span>
                 </span>
                 <Count value={s.messages} peak={peak} />
@@ -257,11 +286,16 @@ export function ListPane(p: Props) {
                     {a.services > 1 && <span className="tag tag-alias">{a.services} services</span>}
                     {a.slEnabled === false && <span className="tag tag-off">Alias off</span>}
                     {a.mark === "done" && <span className="tag tag-done">Done</span>}
-                    {a.services === 1 ? "1 service, " : ""}
-                    {aSort === "oldest" && a.firstDate ? `oldest ${day(a.firstDate, true)}` : `last ${day(a.lastDate, true)}`}
+                    {a.messages === 0 ? (a.aliasService === "addy" ? "addy.io, no mail found" : "SimpleLogin, no mail found") : (
+                      <>
+                        {a.services === 1 ? "1 service, " : ""}
+                        {aSort === "oldest" && a.firstDate ? `oldest ${day(a.firstDate, true)}`
+                          : aSort === "space" && a.bytes ? size(a.bytes) : `last ${day(a.lastDate, true)}`}
+                      </>
+                    )}
                   </span>
                 </span>
-                <Count value={a.messages} peak={peak} />
+                {a.messages > 0 && <Count value={a.messages} peak={peak} />}
               </button>
             </li>
           );
@@ -279,6 +313,10 @@ export function ListPane(p: Props) {
               ? `Nothing matches "${p.search}".`
               : isServices && sFilter === "review" && p.services.length
                 ? "Nothing left to review. Every service is marked kept or done."
+              : unusedView
+                ? p.linked
+                  ? "Every alias your alias services list has mail here. Refresh the alias list under Alias services if that seems out of date."
+                  : "Link SimpleLogin or addy.io in the sidebar to see aliases that never receive mail."
               : !isServices && aFilter === "review" && p.aliases.length
                 ? "Nothing left to review. Every alias is marked done."
               : !isServices && aFilter !== "all" && aFilter !== "review"
@@ -297,7 +335,7 @@ export function ListPane(p: Props) {
             <button className="btn btn-quiet btn-small" onClick={() => p.onCheck([...p.checked], false)}>Clear</button>
           </div>
           <div className="bulk-actions">
-            <button className="btn btn-small" onClick={p.onUnsubscribeChecked}>Unsubscribe</button>
+            {p.checkedEmails > 0 && <button className="btn btn-small" onClick={p.onUnsubscribeChecked}>Unsubscribe</button>}
             {p.aliasesOn > 0 && (
               <button className="btn btn-small" onClick={p.onAliasesOffChecked}
                 title="Switch the aliases off at your alias service instead of unsubscribing">
@@ -308,8 +346,14 @@ export function ListPane(p: Props) {
               <button className="btn btn-small" onClick={p.onDescribeChecked}
                 title="Write a description on these aliases at your alias service">Describe</button>
             )}
-            <button className="btn btn-small btn-danger" onClick={p.onDeleteChecked}>Move to Trash</button>
+            {p.checkedEmails > 0 && <button className="btn btn-small btn-danger" onClick={p.onDeleteChecked}>Move to Trash</button>}
             {!isServices && <button className="btn btn-small" onClick={() => p.onMarkChecked("done")}>Done</button>}
+            {!isServices && p.deletable > 0 && (
+              <button className="btn btn-small btn-danger" onClick={p.onDeleteAliasesChecked}
+                title="Delete these aliases at your alias service. They stop receiving mail for good.">
+                Delete {plural(p.deletable, "alias", "aliases")}
+              </button>
+            )}
             {isServices && (
               <>
                 <button className="btn btn-small" onClick={() => p.onMarkChecked("keep")}>Keep</button>

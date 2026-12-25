@@ -8,6 +8,14 @@ export function remembered<T extends string>(key: string, allowed: readonly T[],
     return fallback;
   }
 }
+/** Reads back free text kept with `remember`. */
+export function recall(key: string): string | null {
+  try {
+    return localStorage.getItem("aliassweep." + key);
+  } catch {
+    return null;
+  }
+}
 export function remember(key: string, value: string) {
   try {
     localStorage.setItem("aliassweep." + key, value);
@@ -17,6 +25,17 @@ export function remember(key: string, value: string) {
 }
 
 export const n = (v: number) => num.format(v);
+
+/** "640 KB", "48 MB", "1.2 GB". Empty for nothing, so callers can leave it out. */
+export function size(bytes: number): string {
+  if (!bytes || bytes <= 0) return "";
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = bytes / 1024;
+  let u = 0;
+  while (v >= 1000 && u < units.length - 1) { v /= 1024; u++; }
+  const shown = v >= 100 || u === 0 ? Math.round(v) : v >= 10 ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100;
+  return `${num.format(Math.max(1, shown))} ${units[u]}`;
+}
 
 export const plural = (count: number, one: string, many = one + "s") =>
   `${n(count)} ${count === 1 ? one : many}`;
@@ -35,6 +54,10 @@ export function day(ts: number, inline = false): string {
   return (d.getFullYear() === new Date().getFullYear() ? sameYear : otherYear).format(d);
 }
 
+const withTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+/** A full date and time, for one email: "Dec 3, 2026, 10:42 AM". */
+export const moment = (ts: number) => (ts ? withTime.format(new Date(ts * 1000)) : "No date");
+
 /** A stable hue per service so monograms keep their colour between runs. */
 export function hue(text: string): number {
   let h = 0;
@@ -52,11 +75,14 @@ export function splitAddress(addr: string): [string, string] {
  * opening a message and working through its unsubscribe page, deleting mail
  * one message at a time, and switching things in the SimpleLogin dashboard.
  */
+/** Deleting an alias by hand takes about as long as switching one off, so both use `aliasOff`. */
 export const SECONDS = { unsubscribe: 40, trash: 2, aliasOff: 20, senderBlock: 30 };
 
-export function secondsSaved(a: { trashed: number; unsubscribed: number; aliasesOff: number; sendersBlocked: number }): number {
+export function secondsSaved(a: {
+  trashed: number; unsubscribed: number; aliasesOff: number; sendersBlocked: number; aliasesDeleted?: number;
+}): number {
   return a.unsubscribed * SECONDS.unsubscribe + a.trashed * SECONDS.trash
-    + a.aliasesOff * SECONDS.aliasOff + a.sendersBlocked * SECONDS.senderBlock;
+    + (a.aliasesOff + (a.aliasesDeleted ?? 0)) * SECONDS.aliasOff + a.sendersBlocked * SECONDS.senderBlock;
 }
 
 /** "under a minute", "12 min", "3 h 5 min", "2 days 4 h". */

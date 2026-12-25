@@ -86,7 +86,7 @@ class Handler(socketserver.StreamRequestHandler):
                 self.send('* LIST (\\HasNoChildren \\Archive) "/" "Archive"\r\n')
                 # Listed, but the server refuses to open it (seen with some bridges).
                 self.send('* LIST (\\HasNoChildren) "/" "Ghost"\r\n')
-            elif cmd.startswith("SELECT"):
+            elif cmd.startswith("SELECT") or cmd.startswith("EXAMINE"):
                 box = rest.split(" ", 1)[1].strip('"')
                 if box not in BOXES:
                     self.send(f"{tag} NO no such mailbox\r\n")
@@ -97,11 +97,21 @@ class Handler(socketserver.StreamRequestHandler):
             elif cmd.startswith("UID FETCH"):
                 spec = rest.split(" ")[2]
                 for n, uid in enumerate(expand(spec, list(BOXES[box])), 1):
-                    body = BOXES[box][uid]
-                    part = "HEADER.FIELDS (FROM TO SUBJECT)" if "HEADER.FIELDS" in cmd else "HEADER"
-                    self.send(f"* {n} FETCH (UID {uid} FLAGS (\\Seen) BODY[{part}] {{{len(body)}}}\r\n")
-                    self.send(body)
-                    self.send(")\r\n")
+                    head = BOXES[box][uid]
+                    whole = head + f"Hello from the body of message {uid}.\r\nSecond line.\r\n".encode()
+                    size = f" RFC822.SIZE {len(whole) + 1000}" if "RFC822.SIZE" in cmd else ""
+                    if "BODY.PEEK[]" in cmd:
+                        # The whole message, as asked for when one email is opened.
+                        self.send(f"* {n} FETCH (UID {uid}{size} BODY[]<0> {{{len(whole)}}}\r\n")
+                        self.send(whole)
+                        self.send(")\r\n")
+                    elif "BODY.PEEK[HEADER" in cmd:
+                        part = "HEADER.FIELDS (FROM TO SUBJECT)" if "HEADER.FIELDS" in cmd else "HEADER"
+                        self.send(f"* {n} FETCH (UID {uid} FLAGS (\\Seen){size} BODY[{part}] {{{len(head)}}}\r\n")
+                        self.send(head)
+                        self.send(")\r\n")
+                    else:
+                        self.send(f"* {n} FETCH (UID {uid}{size})\r\n")
             elif cmd.startswith("UID MOVE"):
                 m = re.match(r"UID MOVE (\S+) (.+)", rest, re.I)
                 dest = m.group(2).strip('"')

@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, errorText } from "../lib/api";
-import type { Account, AliasServiceKind, Folder, Security, SlInstance, UnsubscribeResult } from "../lib/types";
-import { day, n, plural } from "../lib/format";
+import type {
+  Account, AliasServiceKind, DeleteOptions, DeletePreview, Folder, MessagePreview, MessageRow, Security, SlInstance, Target,
+  UnsubscribeResult,
+} from "../lib/types";
+import { day, moment, n, plural, size } from "../lib/format";
 import { CloseIcon } from "./Icons";
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
@@ -9,7 +12,9 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
-    ref.current?.querySelector<HTMLElement>("input, button.btn-primary, button.btn-danger")?.focus();
+    // A dialog can say where the keyboard should start (the safe choice, when the other one is drastic).
+    (ref.current?.querySelector<HTMLElement>("[data-autofocus]")
+      ?? ref.current?.querySelector<HTMLElement>("input, button.btn-primary, button.btn-danger"))?.focus();
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   return (
@@ -346,15 +351,198 @@ export function SimpleLoginDialog({ instances, onClose, onChanged, onRefresh }: 
 
 // ---------- confirmations and results ----------
 
-export function ConfirmDelete({ label, emails, onClose, onConfirm }: { label: string; emails: number; onClose: () => void; onConfirm: () => void }) {
+const AGES: [number, string][] = [[1, "1 month"], [3, "3 months"], [6, "6 months"], [12, "1 year"], [24, "2 years"], [36, "3 years"], [60, "5 years"]];
+const NEWEST = [1, 3, 5, 10, 25, 50, 100];
+
+/** The moment `months` months before now, in seconds. */
+function monthsAgo(months: number): number {
+  const d = new Date();
+  d.setMonth(d.getMonth() - months);
+  return Math.floor(d.getTime() / 1000);
+}
+
+/**
+ * Confirms a move to Trash and lets it be narrowed: all of it, only old mail,
+ * or everything but the newest few. The count shown is worked out by the app
+ * for the exact choice, so the button says what will really happen.
+ */
+export function ConfirmDelete({ label, accountId, targets, spareDefault, onClose, onConfirm }: {
+  label: string;
+  accountId: number | null;
+  targets: Target[];
+  /** Whether mail from services marked "keep" is left alone unless the user says otherwise. */
+  spareDefault: boolean;
+  onClose: () => void;
+  onConfirm: (options: DeleteOptions, what: string) => void;
+}) {
+  const [mode, setMode] = useState<"all" | "older" | "newest">("all");
+  const [months, setMonths] = useState(12);
+  const [keep, setKeep] = useState(5);
+  const [spare, setSpare] = useState(spareDefault);
+  const [preview, setPreview] = useState<DeletePreview | null>(null);
+  const [failed, setFailed] = useState("");
+  // The cutoff is fixed when the choice is made, so the count shown and the move agree.
+  const options = useMemo<DeleteOptions>(() => ({
+    before: mode === "older" ? monthsAgo(months) : null,
+    keepNewest: mode === "newest" ? keep : null,
+    spareKept: spare,
+  }), [mode, months, keep, spare]);
+
+  useEffect(() => {
+    let live = true;
+    api.previewDelete(accountId, targets, options)
+      .then((p) => { if (live) { setPreview(p); setFailed(""); } })
+      .catch((e) => { if (live) setFailed(errorText(e)); });
+    return () => { live = false; };
+  }, [options]);
+
+  const several = targets.length > 1;
+  const what = mode === "older" ? `older than ${AGES.find((a) => a[0] === months)?.[1]}`
+    : mode === "newest" ? `except the newest ${keep}${several ? " in each" : ""}` : "";
+  const count = preview?.selected ?? 0;
+  const freed = preview ? size(preview.bytes) : "";
   return (
-    <Modal title={`Move ${plural(emails, "email")} to Trash?`} onClose={onClose}>
+    <Modal title={`Move mail from ${label} to Trash`} onClose={onClose}>
       <div className="modal-body">
-        <p>Everything from <strong>{label}</strong> moves to the Trash folder of its mailbox. You can still restore it from there in your mail app.</p>
+        <div className="choices" role="radiogroup" aria-label="Which emails">
+          <label className="choice">
+            <input type="radio" name="which" checked={mode === "all"} onChange={() => setMode("all")} />
+            <span>All of it</span>
+          </label>
+          <label className="choice">
+            <input type="radio" name="which" checked={mode === "older"} onChange={() => setMode("older")} />
+            <span>Only mail older than</span>
+            <select value={months} aria-label="Older than" onFocus={() => setMode("older")}
+              onChange={(e) => { setMonths(Number(e.target.value)); setMode("older"); }}>
+              {AGES.map(([m, text]) => <option key={m} value={m}>{text}</option>)}
+            </select>
+          </label>
+          <label className="choice">
+            <input type="radio" name="which" checked={mode === "newest"} onChange={() => setMode("newest")} />
+            <span>Everything except the newest</span>
+            <select value={keep} aria-label="How many to leave" onFocus={() => setMode("newest")}
+              onChange={(e) => { setKeep(Number(e.target.value)); setMode("newest"); }}>
+              {NEWEST.map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+            {several && <span>in each</span>}
+          </label>
+        </div>
+        {preview && preview.spared > 0 && (
+          <label className="checkline">
+            <input type="checkbox" checked={spare} onChange={(e) => setSpare(e.target.checked)} />
+            Leave the {plural(preview.spared, "email")} from services you marked Keep
+          </label>
+        )}
+        <p className={`outcome ${preview && count === 0 ? "outcome-none" : ""}`} aria-live="polite">
+          {failed ? failed
+            : !preview ? "Counting"
+            : count === 0 ? "No emails match this choice, so nothing would move."
+            : <>
+                <strong>{plural(count, "email")}</strong>
+                {count < preview.total ? ` of ${n(preview.total)}` : ""} will move to Trash
+                {freed ? `, about ${freed}` : ""}.
+              </>}
+        </p>
+        <p className="hint">They go to the Trash folder of their mailbox, where your mail app can still restore them.</p>
       </div>
       <footer className="modal-foot">
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-danger btn-solid" onClick={onConfirm}>Move to Trash</button>
+        <button className="btn btn-danger btn-solid" disabled={!preview || count === 0} onClick={() => onConfirm(options, what)}>
+          {preview && count > 0 ? `Move ${plural(count, "email")} to Trash` : "Move to Trash"}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+/** One email, read from the mailbox just now and shown as plain text. */
+export function ReadDialog({ message, onClose, onDelete }: { message: MessageRow; onClose: () => void; onDelete: () => void }) {
+  const [mail, setMail] = useState<MessagePreview | null>(null);
+  const [failed, setFailed] = useState("");
+  useEffect(() => {
+    let live = true;
+    api.readMessage(message.id)
+      .then((m) => { if (live) setMail(m); })
+      .catch((e) => { if (live) setFailed(errorText(e)); });
+    return () => { live = false; };
+  }, [message.id]);
+  return (
+    <Modal title={mail?.subject || message.subject || "No subject"} onClose={onClose} wide>
+      <div className="modal-body reader">
+        <dl className="mail-head">
+          <div><dt>From</dt><dd>{mail?.from || `${message.fromName} <${message.fromAddr}>`}</dd></div>
+          <div><dt>To</dt><dd>{mail?.to || message.alias}</dd></div>
+          <div><dt>Date</dt><dd>{moment(mail?.date || message.date)}</dd></div>
+          {mail && mail.attachments.length > 0 && (
+            <div><dt>Attached</dt><dd>{mail.attachments.join(", ")}</dd></div>
+          )}
+        </dl>
+        {failed ? <p className="error" role="alert">{failed}</p>
+          : !mail ? (
+            <div className="mail-loading" role="status" aria-label="Reading the email">
+              <span /><span /><span /><span />
+            </div>
+          ) : mail.text ? <pre className="mail-text">{mail.text}</pre>
+            : <p className="mail-empty">This email has no text to show. It may be only pictures or an attachment.</p>}
+        {mail?.truncated && <p className="hint">This is the beginning of a long email. The rest wasn't read.</p>}
+      </div>
+      <footer className="modal-foot">
+        <span className="foot-note">Read from your mailbox just now. Nothing is saved, and no pictures or links are loaded.</span>
+        <button className="btn btn-danger" onClick={onDelete}>Move to Trash</button>
+        <button className="btn btn-primary" data-autofocus onClick={onClose}>Close</button>
+      </footer>
+    </Modal>
+  );
+}
+
+/** Confirms deleting aliases at the alias service. This one can't be taken back from here, so it says so. */
+export function ConfirmAliasDelete({ aliases, emails, onClose, onConfirm }: {
+  aliases: string[]; emails: number; onClose: () => void; onConfirm: (alsoDelete: boolean) => void;
+}) {
+  const [alsoDelete, setAlsoDelete] = useState(false);
+  const one = aliases.length === 1;
+  return (
+    <Modal title={one ? "Delete this alias?" : `Delete ${n(aliases.length)} aliases?`} onClose={onClose}>
+      <div className="modal-body">
+        <p>
+          {one ? <><strong>{aliases[0]}</strong> is</> : <>These <strong>{n(aliases.length)} aliases</strong> are</>} deleted
+          at your alias service. {one ? "It stops" : "They stop"} receiving mail for good, from everyone.
+        </p>
+        <p className="notice notice-warn">
+          AliasSweep can't bring a deleted alias back. Your alias service may keep it in its own trash for a while,
+          depending on your settings there. To pause an alias instead, turn it off.
+        </p>
+        {emails > 0 && (
+          <label className="checkline">
+            <input type="checkbox" checked={alsoDelete} onChange={(e) => setAlsoDelete(e.target.checked)} />
+            Also move {one ? "its" : "their"} {plural(emails, "email")} to Trash
+          </label>
+        )}
+      </div>
+      <footer className="modal-foot">
+        <button className="btn" data-autofocus onClick={onClose}>Cancel</button>
+        <button className="btn btn-danger btn-solid" onClick={() => onConfirm(alsoDelete)}>
+          {one ? "Delete alias" : `Delete ${n(aliases.length)} aliases`}
+        </button>
+      </footer>
+    </Modal>
+  );
+}
+
+/** Offered at launch when the app was closed with tasks still to do. */
+export function ResumeDialog({ tasks, onResume, onDiscard }: { tasks: string[]; onResume: () => void; onDiscard: () => void }) {
+  return (
+    <Modal title={tasks.length === 1 ? "A task was left unfinished" : `${n(tasks.length)} tasks were left unfinished`} onClose={onDiscard}>
+      <div className="modal-body">
+        <p>AliasSweep closed before {tasks.length === 1 ? "this was" : "these were"} done. Pick up where it stopped?</p>
+        <ul className="resume-list">
+          {tasks.map((t, i) => <li key={i}>{t}</li>)}
+        </ul>
+        <p className="hint">Carrying on is safe: what was already done is skipped.</p>
+      </div>
+      <footer className="modal-foot">
+        <button className="btn" onClick={onDiscard}>Forget them</button>
+        <button className="btn btn-primary" onClick={onResume}>Carry on</button>
       </footer>
     </Modal>
   );
@@ -418,8 +606,8 @@ export function ConfirmQuit({ tasks, onClose, onQuit }: { tasks: number; onClose
     <Modal title={`${plural(tasks, "task")} still to finish`} onClose={onClose}>
       <div className="modal-body">
         <p>
-          If you close AliasSweep now, the task in progress stops where it is and anything waiting is cancelled.
-          Nothing is lost: mail that hasn't been moved yet stays where it was, and you can run the tasks again.
+          If you close AliasSweep now, the task in progress stops where it is. Nothing is lost: mail that hasn't
+          been moved yet stays where it was, and next time you open the app it offers to carry on with what is left.
         </p>
       </div>
       <footer className="modal-foot">
@@ -626,13 +814,14 @@ export function DescribeManyDialog({ label, aliases, onClose, onRun }: {
 
 // ---------- settings ----------
 
-export function SettingsDialog({ settings, version, onClose, onChange, onReset, onCopyLog }: {
+export function SettingsDialog({ settings, version, onClose, onChange, onReset, onCopyLog, onExport }: {
   settings: Record<string, string>;
   version: string;
   onClose: () => void;
   onChange: (key: string, value: string) => void;
   onReset: () => void;
   onCopyLog: () => Promise<boolean>;
+  onExport: () => void;
 }) {
   const channel = settings.update_channel === "beta" ? "beta" : "stable";
   const [confirming, setConfirming] = useState(false);
@@ -696,6 +885,20 @@ export function SettingsDialog({ settings, version, onClose, onChange, onReset, 
               : "You get a version once it is considered finished."}
             {version ? ` You are on ${version}.` : ""}
           </p>
+        </section>
+
+        <section>
+          <h3 className="sub-title">Your list as a file</h3>
+          <div className="settings-row">
+            <div>
+              <strong>Export to a spreadsheet</strong>
+              <p className="hint">
+                Saves a CSV file to your Downloads folder with one line per service and alias: which address each
+                company writes to, how many emails, their size and dates. For the mailbox chosen in the sidebar.
+              </p>
+            </div>
+            <button className="btn" onClick={onExport}>Export</button>
+          </div>
         </section>
 
         <section>

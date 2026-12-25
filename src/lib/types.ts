@@ -35,6 +35,8 @@ export interface ServiceSummary {
   lastDate: number;
   /** Date of the oldest email, 0 when unknown. */
   firstDate: number;
+  /** Space the emails take, in bytes. 0 until a scan has read the sizes. */
+  bytes: number;
   canUnsubscribe: boolean;
   unsubscribedAliases: number;
   mark: Mark;
@@ -74,6 +76,7 @@ export interface ServiceDetail {
   name: string;
   customName: boolean;
   messages: number;
+  bytes: number;
   mark: Mark;
   senders: string[];
   merged: string[];
@@ -89,16 +92,20 @@ export interface AliasSummary {
   lastDate: number;
   /** Date of the oldest email, 0 when unknown. */
   firstDate: number;
+  bytes: number;
   slEnabled: boolean | null;
   slNote: string | null;
+  aliasService: AliasServiceKind | null;
 }
 
 export interface AliasDetail {
   alias: string;
   mark: "done" | null;
   messages: number;
+  bytes: number;
   slEnabled: boolean | null;
   slNote: string | null;
+  aliasService: AliasServiceKind | null;
   services: Pair[];
 }
 
@@ -111,12 +118,43 @@ export interface MessageRow {
   date: number;
   folder: string;
   seen: boolean;
+  size: number;
+}
+
+/** One email opened to look at. Read on demand, never stored. */
+export interface MessagePreview {
+  subject: string;
+  from: string;
+  to: string;
+  date: number;
+  text: string;
+  truncated: boolean;
+  attachments: string[];
 }
 
 export interface Stats {
   messages: number;
   services: number;
   aliases: number;
+  bytes: number;
+}
+
+/** Narrows a move to Trash to part of what the targets cover. */
+export interface DeleteOptions {
+  /** Only mail dated before this moment (seconds since 1970). */
+  before?: number | null;
+  /** Leave the newest N emails of each target. */
+  keepNewest?: number | null;
+  /** Leave mail from services marked "keep" alone. */
+  spareKept?: boolean;
+}
+
+export interface DeletePreview {
+  selected: number;
+  bytes: number;
+  total: number;
+  /** Emails covered that come from services marked "keep". */
+  spared: number;
 }
 
 /** A whole service, a whole alias, or one service on one alias. */
@@ -127,7 +165,7 @@ export interface Target {
 
 export interface Progress {
   accountId: number;
-  phase: "folders" | "folder" | "sync" | "delete" | "unsubscribe" | "aliases" | "update" | "switch" | "describe";
+  phase: "folders" | "folder" | "sync" | "sizes" | "delete" | "unsubscribe" | "aliases" | "update" | "switch" | "describe" | "aliasDelete";
   folder: string;
   done: number;
   total: number;
@@ -164,4 +202,5 @@ export interface Activity {
   linksOpened: number;
   aliasesOff: number;
   sendersBlocked: number;
+  aliasesDeleted: number;
 }

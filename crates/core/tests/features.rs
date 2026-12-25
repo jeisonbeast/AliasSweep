@@ -122,6 +122,35 @@ fn marks_alias_view_and_still_mailing() {
     assert!(db::list_aliases(&conn, None, "").unwrap()[0].mark.is_none());
     assert_eq!(db::list_messages(&conn, None, None, Some("shared@x.test"), 50, false).unwrap().len(), 3);
 
+    // Aliases the alias service knows but no mail was sent to are listed as unused.
+    conn.execute_batch(
+        "INSERT INTO sl_instances (id, name, base_url, kind) VALUES (1, 'SL', 'http://127.0.0.1:1', 'simplelogin'); \
+         INSERT INTO sl_aliases (instance_id, alias_id, email, enabled, note, seen_at) VALUES \
+           (1, 7, 'never@x.test', 1, 'old forum', 1), (1, 8, 'shared@x.test', 1, NULL, 1), (1, 9, 'quiet@x.test', 0, NULL, 1);",
+    )
+    .unwrap();
+    let unused = db::list_unused_aliases(&conn, "").unwrap();
+    let names: Vec<&str> = unused.iter().map(|a| a.alias.as_str()).collect();
+    assert_eq!(names, vec!["never@x.test", "quiet@x.test"]);
+    assert_eq!((unused[0].messages, unused[0].sl_enabled, unused[1].sl_enabled), (0, Some(true), Some(false)));
+    assert_eq!(unused[0].alias_service.as_deref(), Some("simplelogin"));
+    // Search reaches the description too.
+    assert_eq!(db::list_unused_aliases(&conn, "forum").unwrap().len(), 1);
+    assert_eq!(db::list_unused_aliases(&conn, "nothing-like-this").unwrap().len(), 0);
+    // An unused alias still has a page: no services, but its state is known.
+    let never = db::alias_detail(&conn, None, "never@x.test").unwrap();
+    assert_eq!((never.services.len(), never.sl_enabled, never.sl_note.as_deref()), (0, Some(true), Some("old forum")));
+
+    // The export has one line per service and alias, after the heading.
+    let csv = aliassweep_core::export::csv(&conn, None).unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    assert!(lines[0].starts_with("Service,Sender domain,Alias,Emails"));
+    assert_eq!(lines.len(), 1 + 4, "acme+shared, other+shared, third+shared, acme+solo");
+    let solo = lines.iter().find(|l| l.contains("solo@x.test")).unwrap();
+    assert!(solo.starts_with("Acme,acme.com,solo@x.test,3,"), "{solo}");
+    assert!(solo.contains(",1970-01-03,1970-01-11,"), "{solo}");
+    assert!(lines.iter().any(|l| l.contains("other.org") && l.ends_with(",keep,")), "{csv}");
+
     // Unsubscribed on day 10. Mail on day 11 is inside the grace period; day 20 is not.
     conn.execute(
         "INSERT INTO unsubscribes (domain, alias, status, detail, at) VALUES ('acme.com','shared@x.test','done','', ?)",

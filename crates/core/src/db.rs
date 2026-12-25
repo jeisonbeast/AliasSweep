@@ -163,6 +163,10 @@ pub fn open(path: &Path) -> Result<Connection> {
     if !has_column(&conn, "messages", "service")? {
         conn.execute_batch("ALTER TABLE messages ADD COLUMN service TEXT NOT NULL DEFAULT ''")?;
     }
+    // Added in 0.8.0: how much space each email takes. Empty until the next scan reads it.
+    if !has_column(&conn, "messages", "size")? {
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN size INTEGER")?;
+    }
     conn.execute_batch(
         "UPDATE messages SET service=sender_domain WHERE service=''; \
          CREATE INDEX IF NOT EXISTS idx_messages_service ON messages(service, alias); \
@@ -216,6 +220,7 @@ pub fn activity(conn: &Connection) -> Result<Activity> {
         links_opened: get("links_opened")?,
         aliases_off: get("aliases_off")?,
         senders_blocked: get("senders_blocked")?,
+        aliases_deleted: get("aliases_deleted")?,
     })
 }
 
@@ -484,10 +489,10 @@ pub fn set_alias_mark(conn: &Connection, aliases: &[String], mark: Option<&str>)
 
 pub fn stats(conn: &Connection, account_id: Option<i64>) -> Result<Stats> {
     Ok(conn.query_row(
-        "SELECT COUNT(DISTINCT dedup_key), COUNT(DISTINCT service), COUNT(DISTINCT alias) \
+        "SELECT COUNT(DISTINCT dedup_key), COUNT(DISTINCT service), COUNT(DISTINCT alias), COALESCE(SUM(size), 0) \
          FROM messages WHERE (?1 IS NULL OR account_id=?1)",
         [account_id],
-        |r| Ok(Stats { messages: r.get(0)?, services: r.get(1)?, aliases: r.get(2)? }),
+        |r| Ok(Stats { messages: r.get(0)?, services: r.get(1)?, aliases: r.get(2)?, bytes: r.get(3)? }),
     )?)
 }
 
@@ -506,7 +511,7 @@ pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -
               WHERE u.domain=m.service AND u.status IN ('done','sent') AND x.date > u.at + ?3), \
            (SELECT COUNT(DISTINCT x.alias) FROM messages x JOIN sl_aliases s ON s.email=x.alias \
               WHERE x.service=m.service AND s.enabled=1), \
-           COALESCE(MIN(NULLIF(m.date, 0)), 0) \
+           COALESCE(MIN(NULLIF(m.date, 0)), 0), COALESCE(SUM(m.size), 0) \
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
            AND (?2='%%' OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 OR m.alias LIKE ?2 OR lower(m.from_name) LIKE ?2 \
@@ -524,6 +529,7 @@ pub fn list_services(conn: &Connection, account_id: Option<i64>, search: &str) -
                 aliases: r.get(2)?,
                 last_date: r.get(3)?,
                 first_date: r.get(10)?,
+                bytes: r.get(11)?,
                 can_unsubscribe: r.get(4)?,
                 unsubscribed_aliases: r.get(5)?,
                 mark: r.get(7)?,
@@ -587,10 +593,11 @@ pub fn service_detail(conn: &Connection, account_id: Option<i64>, service: &str)
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut st = conn.prepare("SELECT source FROM service_map WHERE service=? ORDER BY source")?;
     let merged = st.query_map([service], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let messages = conn.query_row(
-        "SELECT COUNT(DISTINCT dedup_key) FROM messages WHERE service=?2 AND (?1 IS NULL OR account_id=?1)",
+    let (messages, bytes) = conn.query_row(
+        "SELECT COUNT(DISTINCT dedup_key), COALESCE(SUM(size), 0) FROM messages \
+         WHERE service=?2 AND (?1 IS NULL OR account_id=?1)",
         params![account_id, service],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let custom: Option<String> =
         conn.query_row("SELECT name FROM service_names WHERE service=?", [service], |r| r.get(0)).optional()?;
@@ -601,6 +608,7 @@ pub fn service_detail(conn: &Connection, account_id: Option<i64>, service: &str)
         custom_name: custom.is_some(),
         name: custom.unwrap_or_else(|| service_name(service)),
         messages,
+        bytes,
         mark,
         senders,
         merged,
@@ -615,7 +623,8 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
            (SELECT s.enabled FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
            (SELECT s.note FROM sl_aliases s WHERE s.email=m.alias LIMIT 1), \
            (SELECT k.mark FROM alias_marks k WHERE k.alias=m.alias), \
-           COALESCE(MIN(NULLIF(m.date, 0)), 0) \
+           COALESCE(MIN(NULLIF(m.date, 0)), 0), COALESCE(SUM(m.size), 0), \
+           (SELECT i.kind FROM sl_aliases s JOIN sl_instances i ON i.id=s.instance_id WHERE s.email=m.alias LIMIT 1) \
          FROM messages m \
          WHERE (?1 IS NULL OR m.account_id=?1) \
            AND (?2='%%' OR m.alias LIKE ?2 OR m.service LIKE ?2 OR m.sender_domain LIKE ?2 \
@@ -631,6 +640,8 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
                 services: r.get(2)?,
                 last_date: r.get(3)?,
                 first_date: r.get(7)?,
+                bytes: r.get(8)?,
+                alias_service: r.get(9)?,
                 sl_enabled: r.get(4)?,
                 sl_note: r.get(5)?,
                 mark: r.get(6)?,
@@ -640,15 +651,52 @@ pub fn list_aliases(conn: &Connection, account_id: Option<i64>, search: &str) ->
     Ok(rows)
 }
 
+/// Aliases a linked alias service knows about that no scanned email was sent
+/// to: never used, or long since emptied. They can't be found through mail, so
+/// they are listed from the alias service's own list.
+pub fn list_unused_aliases(conn: &Connection, search: &str) -> Result<Vec<AliasSummary>> {
+    let mut st = conn.prepare(
+        "SELECT s.email, MAX(s.enabled), MAX(s.note), MIN(i.kind), \
+           (SELECT k.mark FROM alias_marks k WHERE k.alias=s.email) \
+         FROM sl_aliases s JOIN sl_instances i ON i.id=s.instance_id \
+         WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.alias=s.email) \
+           AND (?1='%%' OR s.email LIKE ?1 OR lower(COALESCE(s.note, '')) LIKE ?1) \
+         GROUP BY s.email ORDER BY s.email",
+    )?;
+    let rows = st
+        .query_map([like(search)], |r| {
+            Ok(AliasSummary {
+                alias: r.get(0)?,
+                mark: r.get(4)?,
+                messages: 0,
+                services: 0,
+                last_date: 0,
+                first_date: 0,
+                bytes: 0,
+                sl_enabled: r.get(1)?,
+                sl_note: r.get(2)?,
+                alias_service: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 pub fn alias_detail(conn: &Connection, account_id: Option<i64>, alias: &str) -> Result<AliasDetail> {
     let services = pairs(conn, account_id, None, Some(alias))?;
-    let messages = conn.query_row(
-        "SELECT COUNT(DISTINCT dedup_key) FROM messages WHERE alias=?2 AND (?1 IS NULL OR account_id=?1)",
+    let (messages, bytes) = conn.query_row(
+        "SELECT COUNT(DISTINCT dedup_key), COALESCE(SUM(size), 0) FROM messages \
+         WHERE alias=?2 AND (?1 IS NULL OR account_id=?1)",
         params![account_id, alias],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let sl: Option<(bool, Option<String>)> = conn
-        .query_row("SELECT enabled, note FROM sl_aliases WHERE email=? LIMIT 1", [alias], |r| Ok((r.get(0)?, r.get(1)?)))
+    let sl: Option<(bool, Option<String>, String)> = conn
+        .query_row(
+            "SELECT s.enabled, s.note, i.kind FROM sl_aliases s JOIN sl_instances i ON i.id=s.instance_id \
+             WHERE s.email=? LIMIT 1",
+            [alias],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .optional()?;
     let mark: Option<String> =
         conn.query_row("SELECT mark FROM alias_marks WHERE alias=?", [alias], |r| r.get(0)).optional()?;
@@ -656,7 +704,9 @@ pub fn alias_detail(conn: &Connection, account_id: Option<i64>, alias: &str) -> 
         alias: alias.to_string(),
         mark,
         messages,
+        bytes,
         sl_enabled: sl.as_ref().map(|s| s.0),
+        alias_service: sl.as_ref().map(|s| s.2.clone()),
         sl_note: sl.and_then(|s| s.1),
         services,
     })
@@ -673,7 +723,7 @@ pub fn list_messages(
     // Oldest first leaves mail without a readable date (stored as 0) for the end.
     let order = if oldest_first { "m.date = 0, m.date ASC" } else { "m.date DESC" };
     let mut st = conn.prepare(&format!(
-        "SELECT m.id, m.subject, m.from_name, m.from_addr, m.alias, m.date, f.name, m.seen \
+        "SELECT m.id, m.subject, m.from_name, m.from_addr, m.alias, m.date, f.name, m.seen, COALESCE(m.size, 0) \
          FROM messages m JOIN folders f ON f.id=m.folder_id \
          WHERE (?2 IS NULL OR m.service=?2) AND (?3 IS NULL OR m.alias=?3) AND (?1 IS NULL OR m.account_id=?1) \
          GROUP BY m.dedup_key ORDER BY {order} LIMIT ?4"
@@ -689,6 +739,7 @@ pub fn list_messages(
                 date: r.get(5)?,
                 folder: r.get(6)?,
                 seen: r.get(7)?,
+                size: r.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

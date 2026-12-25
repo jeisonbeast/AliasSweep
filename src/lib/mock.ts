@@ -1,8 +1,8 @@
 // Sample data so the interface runs in a plain browser (`npm run dev`)
 // without a mail server. The desktop app never uses this file's data.
 import type {
-  Account, AliasDetail, AliasSummary, Folder, Mark, MessageRow, Pair, Progress, ServiceDetail, ServiceSummary,
-  SlInstance, Stats, Target, UnsubscribeResult,
+  Account, AliasDetail, AliasSummary, DeleteOptions, DeletePreview, Folder, Mark, MessagePreview, MessageRow, Pair,
+  Progress, ServiceDetail, ServiceSummary, SlInstance, Stats, Target, UnsubscribeResult,
 } from "./types";
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -84,7 +84,44 @@ const settings: Record<string, string> = {};
 const emit = (p: Progress) => listeners.forEach((l) => l(p));
 export const listeners = new Set<(p: Progress) => void>();
 const stopped = new Set<number>();
-const totals = { trashed: 4812, unsubscribed: 137, linksOpened: 9, aliasesOff: 21, sendersBlocked: 6 };
+const totals = { trashed: 4812, unsubscribed: 137, linksOpened: 9, aliasesOff: 21, sendersBlocked: 6, aliasesDeleted: 0 };
+/** Aliases the alias service lists that never show up in the mail. */
+let unused: AliasSummary[] = [
+  ["old.forum22", "aleeas.com", true, "Forum I left in 2021"], ["trial.vpn", "aleeas.com", true, null],
+  ["contest.entry9", "relay.example.org", true, null], ["wifi.cafe", "aleeas.com", false, "Cafe wifi sign-in"],
+  ["conference.2023", "relay.example.org", true, null], ["temp.download4", "aleeas.com", true, null],
+  ["survey.reward", "aleeas.com", false, null], ["parking.app", "relay.example.org", true, "Airport parking"],
+  ["beta.signup61", "aleeas.com", true, null],
+].map(([local, host, on, note]) => ({
+  alias: `${local}@${host}`, mark: null, messages: 0, services: 0, lastDate: 0, firstDate: 0, bytes: 0,
+  slEnabled: on as boolean, slNote: note as string | null, aliasService: "simplelogin" as const,
+}));
+/** Sample emails weigh between about 30 and 110 KB, steady per service. */
+const weight = (p: Pair) => (30 + (hash(p.domain) % 80)) * 1024;
+const bytesOf = (list: Pair[]) => list.reduce((t, p) => t + p.messages * weight(p), 0);
+/**
+ * How many emails of each pair a move would take, for the sample data: a
+ * pair's emails are three days apart, counted back from its newest.
+ */
+function chosen(targets: Target[], options: DeleteOptions = {}): Map<Pair, number> {
+  const out = new Map<Pair, number>();
+  for (const t of targets) {
+    let keep = options.keepNewest ?? 0;
+    for (const p of pairs.filter((x) => hit(x, t)).sort((a, b) => b.lastDate - a.lastDate)) {
+      if (options.spareKept && marks.get(p.domain) === "keep") continue;
+      let count = p.messages;
+      if (options.before != null) {
+        const newer = Math.max(0, Math.ceil((p.lastDate - options.before + 1) / (3 * DAY)));
+        count = Math.max(0, p.messages - newer);
+      }
+      const spared = Math.min(keep, p.messages);
+      keep -= spared;
+      count = Math.min(count, p.messages - spared);
+      if (count > 0) out.set(p, Math.max(out.get(p) ?? 0, count));
+    }
+  }
+  return out;
+}
 const nameOf = (domain: string) => names.get(domain) ?? derived(domain);
 const wait = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 const hit = (p: Pair, t: Target) => (!t.domain || p.domain === t.domain) && (!t.alias || p.alias === t.alias);
@@ -99,7 +136,7 @@ function messagesFor(p: Pair): MessageRow[] {
     id: Math.abs(hash(p.domain + p.alias)) * 100 + k,
     subject: SUBJECTS[(k + label.length) % SUBJECTS.length],
     fromName: nameOf(p.domain), fromAddr: `no-reply@${p.domain}`, alias: p.alias,
-    date: p.lastDate - k * 3 * DAY, folder: "INBOX", seen: k % 3 !== 0,
+    date: p.lastDate - k * 3 * DAY, folder: "INBOX", seen: k % 3 !== 0, size: weight(p),
   }));
 }
 function hash(s: string) {
@@ -160,6 +197,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
     messages: sum(pairs),
     services: new Set(pairs.map((p) => p.domain)).size,
     aliases: new Set(pairs.map((p) => p.alias)).size,
+    bytes: bytesOf(pairs),
   }),
   activity: async () => ({ ...totals }),
   list_services: async ({ search }): Promise<ServiceSummary[]> => {
@@ -172,6 +210,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
         domain, name: nameOf(domain), messages: sum(list), aliases: list.length,
         lastDate: Math.max(...list.map((p) => p.lastDate)),
         firstDate: Math.min(...list.map(firstDateOf)),
+        bytes: bytesOf(list),
         canUnsubscribe: list.some((p) => p.canUnsubscribe),
         unsubscribedAliases: list.filter((p) => p.unsubscribedAt).length,
         mark: marks.get(domain) ?? null,
@@ -183,7 +222,8 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   service_detail: async ({ domain }): Promise<ServiceDetail> => {
     const list = pairs.filter((p) => p.domain === domain).sort((a, b) => b.messages - a.messages);
     return {
-      domain, name: nameOf(domain), customName: names.has(domain), messages: sum(list), mark: marks.get(domain) ?? null,
+      domain, name: nameOf(domain), customName: names.has(domain), messages: sum(list), bytes: bytesOf(list),
+      mark: marks.get(domain) ?? null,
       senders: [`no-reply@${domain}`, `news@mail.${domain}`], merged: merged.get(domain) ?? [], isSplit: domain.includes("@"),
       aliases: list.map((p) => ({ ...p, name: nameOf(domain) })),
     };
@@ -197,32 +237,90 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
       .map(([alias, list]) => ({
         alias, mark: aliasDone.has(alias) ? "done" as const : null,
         messages: sum(list), services: list.length, lastDate: Math.max(...list.map((p) => p.lastDate)),
-        firstDate: Math.min(...list.map(firstDateOf)),
+        firstDate: Math.min(...list.map(firstDateOf)), bytes: bytesOf(list), aliasService: list[0].aliasService,
         slEnabled: list[0].slEnabled, slNote: list[0].slNote,
       }))
       .sort((a, b) => b.services - a.services || b.messages - a.messages);
   },
   alias_detail: async ({ alias }): Promise<AliasDetail> => {
     const list = pairs.filter((p) => p.alias === alias).sort((a, b) => b.messages - a.messages);
+    const idle = unused.find((u) => u.alias === alias);
+    const known = list[0] ?? idle;
     return {
-      alias, mark: aliasDone.has(alias) ? "done" : null,
-      messages: sum(list), slEnabled: list[0].slEnabled, slNote: list[0].slNote,
+      alias, mark: aliasDone.has(alias) ? "done" : null, bytes: bytesOf(list),
+      messages: sum(list), slEnabled: known?.slEnabled ?? null, slNote: known?.slNote ?? null,
+      aliasService: known?.aliasService ?? null,
       services: list.map((p) => ({ ...p, name: nameOf(p.domain) })),
     };
   },
+  list_unused_aliases: async ({ search }): Promise<AliasSummary[]> => {
+    const q = (search as string).trim().toLowerCase();
+    return unused
+      .filter((u) => !q || u.alias.includes(q) || (u.slNote ?? "").toLowerCase().includes(q))
+      .map((u) => ({ ...u, mark: aliasDone.has(u.alias) ? "done" as const : null }))
+      .sort((a, b) => a.alias.localeCompare(b.alias));
+  },
+  preview_delete: async ({ targets, options }): Promise<DeletePreview> => {
+    const all = chosen(targets);
+    const picked = chosen(targets, options);
+    const count = (m: Map<Pair, number>) => [...m.values()].reduce((t, v) => t + v, 0);
+    return {
+      selected: count(picked), total: count(all),
+      bytes: [...picked].reduce((t, [p, c]) => t + c * weight(p), 0),
+      spared: [...all].filter(([p]) => marks.get(p.domain) === "keep").reduce((t, [, c]) => t + c, 0),
+    };
+  },
+  read_message: async ({ id }): Promise<MessagePreview> => {
+    await wait(700);
+    const row = pairs.flatMap(messagesFor).find((m) => m.id === id);
+    if (!row) throw "That email is no longer in the list. Check for new mail and try again.";
+    return {
+      subject: row.subject, from: `${row.fromName} <${row.fromAddr}>`, to: row.alias, date: row.date,
+      truncated: false, attachments: row.id % 5 === 0 ? ["invoice.pdf"] : [],
+      text: `Hi there,\n\n${row.subject}. This is what the email says once the web formatting, pictures and tracking `
+        + `links are taken out, so you can tell what it is before it goes.\n\nYou are receiving this because you signed up `
+        + `at ${row.fromAddr.split("@")[1]} with ${row.alias}.\n\nManage your preferences or unsubscribe at any time.\n\n`
+        + `${row.fromName}\n123 Example Street, Springfield`,
+    };
+  },
+  sl_delete_aliases: async ({ emails, taskId }) => {
+    const list = emails as string[];
+    let changed = 0;
+    for (const email of list) {
+      emit({ accountId: 0, phase: "aliasDelete", folder: "", done: changed, total: list.length });
+      await wait(450);
+      if (stopped.has(taskId)) return { changed, already: 0, remaining: list.length - changed, stopped: "You stopped it." };
+      unused = unused.filter((u) => u.alias !== email);
+      pairs.forEach((p) => { if (p.alias === email) { p.slEnabled = null; p.aliasService = null; p.slNote = null; } });
+      aliasDone.delete(email);
+      changed += 1;
+    }
+    totals.aliasesDeleted += changed;
+    return { changed, already: 0, remaining: 0, stopped: null };
+  },
+  export_csv: async () => {
+    const rows = [["Service", "Sender domain", "Alias", "Emails"], ...pairs.map((p) => [nameOf(p.domain), p.domain, p.alias, String(p.messages)])];
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\r\n")], { type: "text/csv" }));
+    link.download = "AliasSweep export.csv";
+    link.click();
+    return "Downloads/AliasSweep export.csv";
+  },
+  show_export: async () => undefined,
   list_messages: async ({ domain, alias, oldestFirst }): Promise<MessageRow[]> =>
     pairs.filter((p) => hit(p, { domain, alias })).flatMap(messagesFor)
       .sort((a, b) => (oldestFirst ? a.date - b.date : b.date - a.date)),
-  delete_mail: async ({ targets, messageIds, taskId }) => {
-    for (let i = 0; i < 10; i++) {
-      await wait(250);
+  delete_mail: async ({ targets, messageIds, taskId, options }) => {
+    const picked = chosen(targets as Target[], options as DeleteOptions);
+    let moved = (messageIds as number[]).length;
+    picked.forEach((count) => { moved += count; });
+    for (let i = 0; i <= 10; i++) {
+      emit({ accountId: 0, phase: "delete", folder: "", done: Math.round((moved * i) / 10), total: moved });
+      await wait(220);
       if (stopped.has(taskId)) throw "Stopped.";
     }
-    let moved = (messageIds as number[]).length;
-    for (const t of targets as Target[]) {
-      moved += sum(pairs.filter((p) => hit(p, t)));
-      pairs = pairs.filter((p) => !hit(p, t));
-    }
+    picked.forEach((count, p) => { p.messages -= count; });
+    pairs = pairs.filter((p) => p.messages > 0);
     totals.trashed += moved;
     return moved;
   },
@@ -288,7 +386,7 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   cancel_task: async ({ taskId }) => { stopped.add(taskId); },
   set_pending: async () => undefined,
   quit: async () => undefined,
-  app_version: async () => "0.7.1-beta.2",
+  app_version: async () => "0.8.0-beta.1",
   // Set ?update in the address bar to preview the update card with notes.
   check_update: async () => (location.search.includes("update")
     ? { version: "0.8.0", notes: "- Stop button for the task in progress.\n- A scan shows which folder it is on, so there is\n  always something to see.\n- Tidier sidebar footer." }
@@ -297,19 +395,25 @@ export const mock: Record<string, (args: any) => Promise<unknown>> = {
   sl_set_alias: async ({ email, enabled }) => {
     await wait(400);
     pairs.forEach((p) => { if (p.alias === email) p.slEnabled = enabled; });
+    unused.forEach((u) => { if (u.alias === email) u.slEnabled = enabled; });
     return enabled;
   },
   sl_set_aliases: async ({ targets, enabled }) => {
     await wait(700);
     const touched = new Set<string>();
-    for (const t of targets as Target[]) pairs.filter((p) => hit(p, t) && p.slEnabled !== enabled).forEach((p) => touched.add(p.alias));
+    for (const t of targets as Target[]) {
+      pairs.filter((p) => hit(p, t) && p.slEnabled !== enabled).forEach((p) => touched.add(p.alias));
+      unused.filter((u) => !t.domain && u.alias === t.alias && u.slEnabled !== enabled).forEach((u) => touched.add(u.alias));
+    }
     pairs.forEach((p) => { if (touched.has(p.alias)) p.slEnabled = enabled; });
+    unused.forEach((u) => { if (touched.has(u.alias)) u.slEnabled = enabled; });
     if (!enabled) totals.aliasesOff += touched.size;
     return { changed: touched.size, already: 0, remaining: 0, stopped: null };
   },
   sl_set_note: async ({ email, note }) => {
     await wait(300);
     pairs.forEach((p) => { if (p.alias === email) p.slNote = note.trim() || null; });
+    unused.forEach((u) => { if (u.alias === email) u.slNote = note.trim() || null; });
   },
   sl_describe_aliases: async ({ targets, style, custom, onlyEmpty }) => {
     await wait(900);

@@ -45,6 +45,8 @@ pub struct ServiceSummary {
     pub last_date: i64,
     /// Date of the oldest email, or 0 when none has a readable date.
     pub first_date: i64,
+    /// Space the emails take in the mailbox, in bytes (0 until sizes are read).
+    pub bytes: i64,
     pub can_unsubscribe: bool,
     pub unsubscribed_aliases: i64,
     /// "keep", "done" or nothing.
@@ -85,6 +87,7 @@ pub struct ServiceDetail {
     pub name: String,
     pub custom_name: bool,
     pub messages: i64,
+    pub bytes: i64,
     pub mark: Option<String>,
     pub senders: Vec<String>,
     /// Sender domains merged into this service, beyond its own.
@@ -105,8 +108,11 @@ pub struct AliasSummary {
     pub last_date: i64,
     /// Date of the oldest email, or 0 when none has a readable date.
     pub first_date: i64,
+    pub bytes: i64,
     pub sl_enabled: Option<bool>,
     pub sl_note: Option<String>,
+    /// Which linked alias service owns the alias: "simplelogin", "addy" or nothing.
+    pub alias_service: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,8 +121,10 @@ pub struct AliasDetail {
     pub alias: String,
     pub mark: Option<String>,
     pub messages: i64,
+    pub bytes: i64,
     pub sl_enabled: Option<bool>,
     pub sl_note: Option<String>,
+    pub alias_service: Option<String>,
     pub services: Vec<Pair>,
 }
 
@@ -131,6 +139,23 @@ pub struct MessageRow {
     pub date: i64,
     pub folder: String,
     pub seen: bool,
+    pub size: i64,
+}
+
+/// One email opened to look at before deciding. Read from the server when
+/// asked for and never stored.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePreview {
+    pub subject: String,
+    pub from: String,
+    pub to: String,
+    pub date: i64,
+    /// The message as plain text. Web formatting, images and links' targets are left out.
+    pub text: String,
+    /// True when the email was longer than what was read.
+    pub truncated: bool,
+    pub attachments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,6 +164,7 @@ pub struct Stats {
     pub messages: i64,
     pub services: i64,
     pub aliases: i64,
+    pub bytes: i64,
 }
 
 /// What an action applies to: a whole service, a whole alias, or one
@@ -159,6 +185,33 @@ impl Target {
         }
         Ok(())
     }
+}
+
+/// Narrows a move to Trash to part of what the targets cover.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteOptions {
+    /// Only mail dated before this moment (seconds since 1970). Mail without a
+    /// readable date is never treated as old.
+    pub before: Option<i64>,
+    /// Leave the newest N emails of each target where they are.
+    pub keep_newest: Option<u32>,
+    /// Leave mail from services marked "keep" alone.
+    pub spare_kept: bool,
+}
+
+/// What a move to Trash would do, worked out without touching anything.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletePreview {
+    /// Emails that would be moved.
+    pub selected: i64,
+    pub bytes: i64,
+    /// Emails the targets cover in all, before any narrowing.
+    pub total: i64,
+    /// Emails the targets cover that come from services marked "keep",
+    /// whether or not the options spare them.
+    pub spared: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -212,4 +265,5 @@ pub struct Activity {
     pub links_opened: i64,
     pub aliases_off: i64,
     pub senders_blocked: i64,
+    pub aliases_deleted: i64,
 }

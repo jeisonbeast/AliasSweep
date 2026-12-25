@@ -2,7 +2,7 @@
 //! so anything removed by mistake can still be recovered in the mail app.
 
 use crate::imap_client::{self, uid_sets, MailSession};
-use crate::model::{Account, Progress, Target};
+use crate::model::{Account, DeleteOptions, DeletePreview, Progress, Target};
 use crate::{db, stop_if, Cancel};
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
@@ -17,17 +17,55 @@ struct Row {
     uid: u32,
 }
 
-fn rows_for_target(conn: &Connection, account_id: Option<i64>, t: &Target) -> Result<Vec<Row>> {
-    let mut st = conn.prepare(
+/// Everything a target covers: ?1 service, ?2 alias, ?3 mailbox.
+const COVERED: &str = "(?1 IS NULL OR m.service=?1) AND (?2 IS NULL OR m.alias=?2) AND (?3 IS NULL OR m.account_id=?3)";
+/// The part of it the options leave to move: ?4 "before" date, ?5 spare kept
+/// services, ?6 how many of the newest to leave. "Newest" is counted over the
+/// whole target, so "keep the newest 5" keeps the same five however the rest
+/// is narrowed. Mail with no readable date (0) is never counted as old.
+const CHOSEN: &str = "(?4 IS NULL OR (m.date > 0 AND m.date < ?4)) \
+    AND (?5 = 0 OR m.service NOT IN (SELECT service FROM service_marks WHERE mark='keep')) \
+    AND (?6 IS NULL OR m.dedup_key NOT IN ( \
+        SELECT x.dedup_key FROM messages x \
+        WHERE (?1 IS NULL OR x.service=?1) AND (?2 IS NULL OR x.alias=?2) AND (?3 IS NULL OR x.account_id=?3) \
+        GROUP BY x.dedup_key ORDER BY MAX(x.date) DESC LIMIT ?6))";
+
+fn rows_for_target(conn: &Connection, account_id: Option<i64>, t: &Target, o: &DeleteOptions) -> Result<Vec<Row>> {
+    let mut st = conn.prepare(&format!(
         "SELECT m.id, m.account_id, f.name, m.uid FROM messages m JOIN folders f ON f.id=m.folder_id \
-         WHERE (?1 IS NULL OR m.service=?1) AND (?2 IS NULL OR m.alias=?2) AND (?3 IS NULL OR m.account_id=?3)",
-    )?;
+         WHERE {COVERED} AND {CHOSEN}"
+    ))?;
     let v = st
-        .query_map(params![t.domain, t.alias, account_id], |r| {
+        .query_map(params![t.domain, t.alias, account_id, o.before, o.spare_kept, o.keep_newest], |r| {
             Ok(Row { id: r.get(0)?, account_id: r.get(1)?, folder: r.get(2)?, uid: r.get(3)? })
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(v)
+}
+
+/// Says what a move to Trash would do with these options, without doing it.
+pub fn preview(conn: &Connection, account_id: Option<i64>, targets: &[Target], o: &DeleteOptions) -> Result<DeletePreview> {
+    let mut out = DeletePreview::default();
+    let mut chosen = conn.prepare(&format!(
+        "SELECT COUNT(DISTINCT m.dedup_key), COALESCE(SUM(m.size), 0) FROM messages m WHERE {COVERED} AND {CHOSEN}"
+    ))?;
+    let mut covered = conn.prepare(&format!("SELECT COUNT(DISTINCT m.dedup_key) FROM messages m WHERE {COVERED}"))?;
+    let mut spared = conn.prepare(&format!(
+        "SELECT COUNT(DISTINCT m.dedup_key) FROM messages m WHERE {COVERED} \
+         AND m.service IN (SELECT service FROM service_marks WHERE mark='keep')"
+    ))?;
+    for t in targets {
+        t.check()?;
+        let (n, bytes): (i64, i64) = chosen
+            .query_row(params![t.domain, t.alias, account_id, o.before, o.spare_kept, o.keep_newest], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        out.selected += n;
+        out.bytes += bytes;
+        out.total += covered.query_row(params![t.domain, t.alias, account_id], |r| r.get::<_, i64>(0))?;
+        out.spared += spared.query_row(params![t.domain, t.alias, account_id], |r| r.get::<_, i64>(0))?;
+    }
+    Ok(out)
 }
 
 /// A message picked by hand, plus copies of the same message in other folders.
@@ -184,6 +222,7 @@ pub fn delete(
     account_id: Option<i64>,
     targets: &[Target],
     message_ids: &[i64],
+    options: &DeleteOptions,
     password_for: &dyn Fn(i64) -> Result<String>,
     progress: &dyn Fn(Progress),
     cancel: Cancel,
@@ -192,7 +231,7 @@ pub fn delete(
     let mut rows = Vec::new();
     for t in targets {
         t.check()?;
-        rows.extend(rows_for_target(conn, account_id, t)?);
+        rows.extend(rows_for_target(conn, account_id, t, options)?);
     }
     for id in message_ids {
         rows.extend(rows_for_id(conn, *id)?);

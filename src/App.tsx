@@ -1,21 +1,66 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText, onCloseBlocked, onProgress, RELEASES_URL } from "./lib/api";
 import type {
-  Account, Activity, AliasDetail, AliasSummary, Mark, Pair, Progress, ServiceDetail, ServiceSummary,
-  SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
+  Account, Activity, AliasDetail, AliasSummary, DeleteOptions, Mark, MessageRow, Pair, Progress, ServiceDetail,
+  ServiceSummary, SlInstance, Stats, Target, UnsubscribeResult, UpdateInfo,
 } from "./lib/types";
-import { plural } from "./lib/format";
+import { plural, recall, remember } from "./lib/format";
 import { Sidebar } from "./components/Sidebar";
 import { ListPane, type View } from "./components/ListPane";
 import { AliasDetailView, ServiceDetailView, type Actions } from "./components/Detail";
 import {
-  AccountDialog, ConfirmAliasOff, ConfirmQuit, DescribeDialog, DescribeManyDialog, SettingsDialog, WhatsNewDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
+  AccountDialog, ConfirmAliasDelete, ConfirmAliasOff, ConfirmQuit, ReadDialog, ResumeDialog, DescribeDialog, DescribeManyDialog, SettingsDialog, WhatsNewDialog, ConfirmDelete, ConfirmUnsubscribe, MergeDialog, RenameDialog, ResultsDialog, SimpleLoginDialog,
 } from "./components/Dialogs";
+
+/**
+ * A task written down as plain data, so it can be kept while it waits and
+ * offered again if the app closes before it is done. Everything that changes
+ * mail or aliases in bulk is one of these.
+ */
+type Spec =
+  | { do: "delete"; accountId: number | null; targets: Target[]; options: DeleteOptions; label: string; what: string }
+  | { do: "unsubscribe"; accountId: number | null; targets: Target[]; alsoDelete: boolean; label: string }
+  | { do: "aliasesOff"; accountId: number | null; targets: Target[]; alsoDelete: boolean; label: string }
+  | {
+      do: "describe"; accountId: number | null; targets: Target[]; label: string;
+      style: "name" | "website" | "custom"; custom: string; onlyEmpty: boolean;
+    }
+  | { do: "deleteAliases"; accountId: number | null; emails: string[]; alsoDelete: boolean };
+
+function specLabel(s: Spec): string {
+  switch (s.do) {
+    case "delete": return `Moving ${s.label} to Trash${s.what ? ` (${s.what})` : ""}`;
+    case "unsubscribe": return `Unsubscribing from ${s.label}`;
+    case "aliasesOff": return `Turning off aliases for ${s.label}`;
+    case "describe": return `Describing aliases for ${s.label}`;
+    case "deleteAliases": return s.emails.length === 1 ? `Deleting ${s.emails[0]}` : `Deleting ${plural(s.emails.length, "alias", "aliases")}`;
+  }
+}
+
+/**
+ * For the Trash move that follows a bulk unsubscribe or switch-off: a wide
+ * sweep leaves services marked "keep" alone; one service chosen on its own is
+ * a deliberate choice about that service.
+ */
+const sweep = (targets: Target[]): DeleteOptions => ({ spareKept: targets.length > 1 || targets.some((t) => !t.domain) });
+
+/** Tasks that were still to do when the app last closed. Read once, at startup. */
+function leftOver(): Spec[] {
+  try {
+    const list = JSON.parse(recall("queue") ?? "[]");
+    const known = ["delete", "unsubscribe", "aliasesOff", "describe", "deleteAliases"];
+    return Array.isArray(list) ? list.filter((s) => s && known.includes(s.do)) : [];
+  } catch {
+    return [];
+  }
+}
 
 /** A task waiting its turn or running. Tasks run one at a time, in order. */
 interface Job {
   id: number;
   label: string;
+  /** Set for tasks that can be picked up after a restart. */
+  spec?: Spec;
   /** "scan" jobs are not queued twice. */
   kind?: string;
   /** Gets a way to rename itself as it goes, and its id for stop requests. */
@@ -30,7 +75,10 @@ interface Job {
 type Dialog =
   | { kind: "account"; account: Account | null }
   | { kind: "simplelogin" }
-  | { kind: "delete"; targets: Target[]; label: string; emails: number }
+  | { kind: "delete"; targets: Target[]; label: string; bulk: boolean }
+  | { kind: "read"; message: MessageRow }
+  | { kind: "aliasDelete"; aliases: string[]; emails: number }
+  | { kind: "resume" }
   | { kind: "unsubscribe"; targets: Target[]; label: string; aliases: number }
   | { kind: "aliasOff"; targets: Target[]; label: string; aliases: number }
   | { kind: "results"; results: UnsubscribeResult[] }
@@ -50,6 +98,7 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [services, setServices] = useState<ServiceSummary[]>([]);
   const [aliases, setAliases] = useState<AliasSummary[]>([]);
+  const [unused, setUnused] = useState<AliasSummary[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [activity, setActivity] = useState<Activity | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -94,13 +143,15 @@ export default function App() {
   const loadSeq = useRef(0);
   const loadList = useCallback(async () => {
     const seq = ++loadSeq.current;
-    const [list, byAlias, st, done] = await Promise.all([
+    const [list, byAlias, st, done, idle] = await Promise.all([
       api.listServices(accountId, search), api.listAliases(accountId, search), api.stats(accountId), api.activity(),
+      api.listUnusedAliases(search),
     ]);
     if (seq !== loadSeq.current) return;
     setActivity(done);
     setServices(list);
     setAliases(byAlias);
+    setUnused(idle);
     setStats(st);
     setVersion((v) => v + 1);
   }, [accountId, search]);
@@ -186,8 +237,13 @@ export default function App() {
       api.serviceDetail(accountId, selected)
         .then((d) => { if (live) { if (d.aliases.length) setServiceDetail(d); else emptied(); } }).catch(gone);
     } else {
+      // An alias with no mail still has a page while the list shows it (the "No mail" view).
       api.aliasDetail(accountId, selected)
-        .then((d) => { if (live) { if (d.services.length) setAliasDetail(d); else emptied(); } }).catch(gone);
+        .then((d) => {
+          if (!live) return;
+          const listed = d.slEnabled !== null && visible.current.includes(selected);
+          if (d.services.length || listed) setAliasDetail(d); else emptied();
+        }).catch(gone);
     }
     return () => { live = false; };
   }, [selected, view, accountId, version]);
@@ -199,7 +255,11 @@ export default function App() {
     setChecked(new Set());
   };
 
+  // Tasks left from last time stay on record until the user decides about them.
+  const leftover = useRef<Spec[]>(leftOver());
   const publishJobs = useCallback(() => {
+    const live = [running.current, ...queue.current].flatMap((j) => (j?.spec ? [j.spec] : []));
+    remember("queue", JSON.stringify([...leftover.current, ...live]));
     setJobs({
       current: running.current?.label ?? null,
       startedAt: running.current?.startedAt ?? 0,
@@ -260,11 +320,13 @@ export default function App() {
    * it waits its turn, so more work can be lined up while the first is underway.
    * The promise resolves when the task has finished or was cancelled.
    */
-  const work = (label: string, task: (say: (label: string) => void, taskId: number) => Promise<void>, kind?: string) =>
+  const work = (
+    label: string, task: (say: (label: string) => void, taskId: number) => Promise<void>, kind?: string, spec?: Spec,
+  ) =>
     new Promise<void>((finished) => {
       const all = [...queue.current, ...(running.current ? [running.current] : [])];
       if (kind && all.some((j) => j.kind === kind)) return finished();
-      queue.current.push({ id: nextJobId.current++, label, kind, run: task, finished });
+      queue.current.push({ id: nextJobId.current++, label, kind, spec, run: task, finished });
       publishJobs();
       pump();
     });
@@ -293,6 +355,21 @@ export default function App() {
     const timer = window.setInterval(() => syncRef.current(accountsRef.current), minutes * 60000);
     return () => window.clearInterval(timer);
   }, [autoScan, accounts?.length]);
+
+  // Tasks left over from last time: ask once the mailboxes are loaded.
+  const askedResume = useRef(false);
+  useEffect(() => {
+    if (askedResume.current || !accounts?.length || !leftover.current.length) return;
+    askedResume.current = true;
+    setDialog({ kind: "resume" });
+  }, [accounts?.length]);
+  const settleLeftover = (resume: boolean) => {
+    const list = leftover.current;
+    leftover.current = [];
+    setDialog(null);
+    if (resume) list.forEach((s) => runSpec(s));
+    else publishJobs();
+  };
 
   // Closing the app with work unfinished: the shell holds the window and we ask.
   useEffect(() => onCloseBlocked(() => setDialog({ kind: "quit" })), []);
@@ -327,33 +404,72 @@ export default function App() {
 
   syncRef.current = (list) => { if (list.length) sync(list); };
 
-  const runDelete = (targets: Target[], label: string) => {
-    setChecked(new Set());
-    return work(`Moving ${label} to Trash`, async (_say, taskId) => {
-      const moved = await api.deleteMail(accountId, targets, [], taskId);
-      notify(`Moved ${plural(moved, "email")} from ${label} to Trash.`);
-    });
+  /** Does what a written-down task says. `say` renames the task as it moves between steps. */
+  const perform = async (s: Spec, say: (label: string) => void, taskId: number) => {
+    switch (s.do) {
+      case "delete": {
+        const moved = await api.deleteMail(s.accountId, s.targets, [], taskId, s.options);
+        notify(`Moved ${plural(moved, "email")} from ${s.label} to Trash.`);
+        return;
+      }
+      case "unsubscribe": {
+        const results = await api.unsubscribe(s.accountId, s.targets, taskId);
+        if (s.alsoDelete) {
+          say(`Moving ${s.label} to Trash`);
+          await api.deleteMail(s.accountId, s.targets, [], taskId, sweep(s.targets));
+        }
+        setLastResults(results);
+        const ok = results.filter((r) => r.status === "done" || r.status === "sent").length;
+        const manual = results.filter((r) => r.status === "open").length;
+        // Show the full results unless the user is in the middle of another dialog.
+        if (dialogOpen.current) {
+          notify(`Unsubscribed ${ok} of ${results.length} for ${s.label}.`
+            + (manual ? ` ${plural(manual, "sender")} need your browser: see "Last unsubscribe results".` : ""));
+        } else {
+          setDialog({ kind: "results", results });
+        }
+        return;
+      }
+      case "aliasesOff": {
+        const r = await api.slSetAliases(s.accountId, s.targets, false, taskId);
+        if (s.alsoDelete && !r.stopped) {
+          say(`Moving ${s.label} to Trash`);
+          await api.deleteMail(s.accountId, s.targets, [], taskId, sweep(s.targets));
+        }
+        if (r.stopped) {
+          notify(`Turned off ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still on. ${r.stopped}`
+            + (s.alsoDelete ? " Nothing was moved to Trash." : ""), true);
+        } else {
+          notify(`Turned off ${plural(r.changed, "alias", "aliases")}. ${r.changed === 1 ? "It" : "They"} won't receive mail.`);
+        }
+        return;
+      }
+      case "describe": {
+        const r = await api.slDescribeAliases(s.accountId, s.targets, s.style, s.custom, s.onlyEmpty, taskId);
+        const kept = r.already ? ` ${plural(r.already, "alias", "aliases")} left as ${r.already === 1 ? "it was" : "they were"}.` : "";
+        if (r.stopped) notify(`Described ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still to do. ${r.stopped}`, true);
+        else notify(`Described ${plural(r.changed, "alias", "aliases")}.${kept}`);
+        return;
+      }
+      case "deleteAliases": {
+        // Mail first: if that fails, the aliases are still there and nothing is half done.
+        if (s.alsoDelete) {
+          say("Moving their mail to Trash");
+          await api.deleteMail(s.accountId, s.emails.map((alias) => ({ alias })), [], taskId);
+          say(specLabel(s));
+        }
+        const r = await api.slDeleteAliases(s.emails, taskId);
+        if (r.stopped) notify(`Deleted ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still there. ${r.stopped}`, true);
+        else notify(r.changed === 1 ? `Deleted ${s.emails[0]}.` : `Deleted ${plural(r.changed, "alias", "aliases")}.`);
+        return;
+      }
+    }
   };
 
-  const runUnsubscribe = (targets: Target[], alsoDelete: boolean, label: string) => {
+  /** Queues a written-down task. */
+  const runSpec = (s: Spec) => {
     setChecked(new Set());
-    return work(`Unsubscribing from ${label}`, async (say, taskId) => {
-      const results = await api.unsubscribe(accountId, targets, taskId);
-      if (alsoDelete) {
-        say(`Moving ${label} to Trash`);
-        await api.deleteMail(accountId, targets, [], taskId);
-      }
-      setLastResults(results);
-      const ok = results.filter((r) => r.status === "done" || r.status === "sent").length;
-      const manual = results.filter((r) => r.status === "open").length;
-      // Show the full results unless the user is in the middle of another dialog.
-      if (dialogOpen.current) {
-        notify(`Unsubscribed ${ok} of ${results.length} for ${label}.`
-          + (manual ? ` ${plural(manual, "sender")} need your browser: see "Last unsubscribe results".` : ""));
-      } else {
-        setDialog({ kind: "results", results });
-      }
-    });
+    return work(specLabel(s), (say, taskId) => perform(s, say, taskId), undefined, s);
   };
 
   const toggleAlias = (alias: string, enable: boolean) =>
@@ -361,33 +477,6 @@ export default function App() {
       const state = await api.slSetAlias(alias, enable);
       notify(state ? `${alias} is on again.` : `${alias} is off. It won't receive mail.`);
     });
-
-  const aliasesOff = (targets: Target[], alsoDelete: boolean, label: string) => {
-    setChecked(new Set());
-    return work(`Turning off aliases for ${label}`, async (say, taskId) => {
-      const r = await api.slSetAliases(accountId, targets, false, taskId);
-      if (alsoDelete && !r.stopped) {
-        say(`Moving ${label} to Trash`);
-        await api.deleteMail(accountId, targets, [], taskId);
-      }
-      if (r.stopped) {
-        notify(`Turned off ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still on. ${r.stopped}`
-          + (alsoDelete ? " Nothing was moved to Trash." : ""), true);
-      } else {
-        notify(`Turned off ${plural(r.changed, "alias", "aliases")}. They won't receive mail.`);
-      }
-    });
-  };
-
-  const describeMany = (targets: Target[], label: string, style: "name" | "website" | "custom", custom: string, onlyEmpty: boolean) => {
-    setChecked(new Set());
-    return work(`Describing aliases for ${label}`, async (_say, taskId) => {
-      const r = await api.slDescribeAliases(accountId, targets, style, custom, onlyEmpty, taskId);
-      const kept = r.already ? ` ${plural(r.already, "alias", "aliases")} left as ${r.already === 1 ? "it was" : "they were"}.` : "";
-      if (r.stopped) notify(`Described ${plural(r.changed, "alias", "aliases")}, ${r.remaining} still to do. ${r.stopped}`, true);
-      else notify(`Described ${plural(r.changed, "alias", "aliases")}.${kept}`);
-    });
-  };
 
   const blockSender = (pair: Pair, block: boolean) =>
     work(block ? `Blocking ${pair.name}` : `Unblocking ${pair.name}`, async () => {
@@ -446,6 +535,18 @@ export default function App() {
       const ok = document.execCommand("copy");
       box.remove();
       return ok;
+    }
+  };
+
+  const exportList = async () => {
+    try {
+      const path = await api.exportCsv(accountId);
+      const name = path.split(/[\\/]/).pop() ?? path;
+      notify(`Saved "${name}" to your Downloads folder.`, false, {
+        label: "Show", run: () => { api.showExport(path).catch((e) => notify(errorText(e), true)); },
+      });
+    } catch (e) {
+      notify(errorText(e), true);
     }
   };
 
@@ -525,7 +626,9 @@ export default function App() {
   const isServices = view === "services";
   const checkedTargets = (): Target[] => [...checked].map((k) => (isServices ? { domain: k } : { alias: k }));
   const checkedServices = services.filter((s) => checked.has(s.domain));
-  const checkedAliases = aliases.filter((a) => checked.has(a.alias));
+  const checkedAliases = [...aliases, ...unused].filter((a) => checked.has(a.alias));
+  const checkedEmails = (isServices ? checkedServices : checkedAliases).reduce((t, x) => t + x.messages, 0);
+  const deletableAliases = isServices ? [] : checkedAliases.filter((a) => a.slEnabled !== null);
   const checkedLabel = plural(checked.size, isServices ? "service" : "alias", isServices ? "services" : "aliases");
 
   if (accounts === null) return <div className="app" />;
@@ -534,7 +637,9 @@ export default function App() {
   const actions: Actions = {
     disabled: false, accountId, version,
     onUnsubscribe: (targets, label, pairs) => setDialog({ kind: "unsubscribe", targets, label, aliases: pairs }),
-    onDelete: (targets, label, emails) => setDialog({ kind: "delete", targets, label, emails }),
+    onDelete: (targets, label) => setDialog({ kind: "delete", targets, label, bulk: false }),
+    onRead: (message) => setDialog({ kind: "read", message }),
+    onDeleteAliases: (list, emails) => setDialog({ kind: "aliasDelete", aliases: list, emails }),
     onDeleteMessage: (id) => work("Moving 1 email to Trash", async (_say, taskId) => {
       await api.deleteMail(accountId, [], [id], taskId);
       notify("Moved 1 email to Trash.");
@@ -584,6 +689,12 @@ export default function App() {
       ) : (
         <>
           <ListPane view={view} onView={switchView} services={services} aliases={aliases} stats={stats}
+            unused={unused} linked={instances.length > 0} checkedEmails={checkedEmails}
+            deletable={deletableAliases.length}
+            onDeleteAliasesChecked={() => setDialog({
+              kind: "aliasDelete", aliases: deletableAliases.map((a) => a.alias),
+              emails: deletableAliases.reduce((t, a) => t + a.messages, 0),
+            })}
             search={search} selected={selected} checked={checked}
             onSearch={setSearch} onSelect={setSelected}
             onCheck={(keys, on) => setChecked((prev) => {
@@ -597,10 +708,7 @@ export default function App() {
                 ? checkedServices.reduce((t, s) => t + s.aliases, 0)
                 : checkedAliases.reduce((t, a) => t + a.services, 0),
             })}
-            onDeleteChecked={() => setDialog({
-              kind: "delete", targets: checkedTargets(), label: checkedLabel,
-              emails: (isServices ? checkedServices : checkedAliases).reduce((t, x) => t + x.messages, 0),
-            })}
+            onDeleteChecked={() => setDialog({ kind: "delete", targets: checkedTargets(), label: checkedLabel, bulk: true })}
             aliasesOn={isServices
               ? checkedServices.reduce((t, s) => t + s.aliasesOn, 0)
               : checkedAliases.filter((a) => a.slEnabled === true).length}
@@ -686,16 +794,48 @@ export default function App() {
           onChanged={async () => setInstances(await api.slList())} onRefresh={refreshAliases} />
       )}
       {dialog?.kind === "delete" && (
-        <ConfirmDelete label={dialog.label} emails={dialog.emails} onClose={() => setDialog(null)}
-          onConfirm={() => { const { targets, label } = dialog; setDialog(null); runDelete(targets, label); }} />
+        <ConfirmDelete label={dialog.label} accountId={accountId} targets={dialog.targets}
+          // A wide sweep (a selection, or a whole alias) leaves kept services alone unless told otherwise.
+          // Opening a service and choosing Trash there is a deliberate choice about that service.
+          spareDefault={dialog.bulk || dialog.targets.some((t) => !t.domain)}
+          onClose={() => setDialog(null)}
+          onConfirm={(options, what) => {
+            const { targets, label } = dialog;
+            setDialog(null);
+            runSpec({ do: "delete", accountId, targets, options, label, what });
+          }} />
+      )}
+      {dialog?.kind === "read" && (
+        <ReadDialog message={dialog.message} onClose={() => setDialog(null)}
+          onDelete={() => { const id = dialog.message.id; setDialog(null); actions.onDeleteMessage(id); }} />
+      )}
+      {dialog?.kind === "aliasDelete" && (
+        <ConfirmAliasDelete aliases={dialog.aliases} emails={dialog.emails} onClose={() => setDialog(null)}
+          onConfirm={(alsoDelete) => {
+            const emails = dialog.aliases;
+            setDialog(null);
+            runSpec({ do: "deleteAliases", accountId, emails, alsoDelete });
+          }} />
+      )}
+      {dialog?.kind === "resume" && (
+        <ResumeDialog tasks={leftover.current.map(specLabel)}
+          onResume={() => settleLeftover(true)} onDiscard={() => settleLeftover(false)} />
       )}
       {dialog?.kind === "unsubscribe" && (
         <ConfirmUnsubscribe label={dialog.label} aliases={dialog.aliases} onClose={() => setDialog(null)}
-          onConfirm={(alsoDelete) => { const { targets, label } = dialog; setDialog(null); runUnsubscribe(targets, alsoDelete, label); }} />
+          onConfirm={(alsoDelete) => {
+            const { targets, label } = dialog;
+            setDialog(null);
+            runSpec({ do: "unsubscribe", accountId, targets, alsoDelete, label });
+          }} />
       )}
       {dialog?.kind === "aliasOff" && (
         <ConfirmAliasOff label={dialog.label} aliases={dialog.aliases} onClose={() => setDialog(null)}
-          onConfirm={(alsoDelete) => { const { targets, label } = dialog; setDialog(null); aliasesOff(targets, alsoDelete, label); }} />
+          onConfirm={(alsoDelete) => {
+            const { targets, label } = dialog;
+            setDialog(null);
+            runSpec({ do: "aliasesOff", accountId, targets, alsoDelete, label });
+          }} />
       )}
       {dialog?.kind === "results" && <ResultsDialog results={dialog.results} onClose={() => setDialog(null)} />}
       {dialog?.kind === "describe" && (
@@ -712,7 +852,7 @@ export default function App() {
           onRun={(style, custom, onlyEmpty) => {
             const { targets, label } = dialog;
             setDialog(null);
-            describeMany(targets, label, style, custom, onlyEmpty);
+            runSpec({ do: "describe", accountId, targets, label, style, custom, onlyEmpty });
           }} />
       )}
       {dialog?.kind === "quit" && (
@@ -720,7 +860,7 @@ export default function App() {
       )}
       {dialog?.kind === "settings" && (
         <SettingsDialog settings={settings} version={appVersion} onClose={() => setDialog(null)} onChange={changeSetting}
-          onReset={resetAndRescan} onCopyLog={copyLog} />
+          onReset={resetAndRescan} onCopyLog={copyLog} onExport={exportList} />
       )}
       {dialog?.kind === "whatsnew" && update && (
         <WhatsNewDialog version={update.version} notes={update.notes} onClose={() => setDialog(null)}
