@@ -3,6 +3,26 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.8.0-beta.5
+
+Moving mail to Trash when the mail server is overloaded. Proton Mail Bridge
+passes every move on to Proton, and after many thousands of them Proton tells
+it to slow down. Bridge then waits before answering, sometimes for minutes, and
+the move looked stuck at "server not answering".
+
+- The app now eases off instead of pushing on. At the first sign of strain (a
+  very slow batch, a refusal, a lost connection) every connection pauses, half
+  of them stop working, and batches get small. The pause starts at 15 seconds
+  and doubles up to two minutes. As batches go through quickly again, the
+  connections come back one at a time.
+- A refusal from a busy server ("try again later") is retried after the pause.
+  Before, it ended the move with an error.
+- A connection waits up to four minutes for an answer before treating it as
+  lost. Hanging up sooner only made the server do the same work twice.
+- The status line says what is happening: "Server busy, retrying in 45 s".
+- It gives up only after 20 minutes with nothing moved, and says to let the
+  server rest. What was moved stays moved.
+
 ## 0.8.0-beta.4
 
 - Turning an alias off or on shows straight away. Before, the change waited in

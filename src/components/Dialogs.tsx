@@ -973,8 +973,10 @@ export function SettingsDialog({ settings, version, onClose, onChange, onReset, 
           </label>
           <p className="hint">
             More connections move mail sooner when the server can work on them in parallel. Proton Mail Bridge sets
-            no limit for this app; Gmail allows 15 per account, shared with your other mail apps. If moves start
-            failing, choose a lower number.
+            no limit for this app; Gmail allows 15 per account, shared with your other mail apps. More is not
+            always faster: after a lot of moves Proton tells Bridge to slow down, and then fewer connections get
+            further. The app eases off by itself when the server struggles; if the status keeps saying the server
+            is busy, choose a lower number.
           </p>
         </section>
 

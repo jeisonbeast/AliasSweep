@@ -80,10 +80,18 @@ fn start_tls(tcp: &mut TcpStream) -> Result<()> {
 }
 
 pub fn connect(acc: &Account, password: &str) -> Result<MailSession> {
+    connect_patient(acc, password, READ_TIMEOUT)
+}
+
+/// Like `connect`, with a chosen limit on how long the server may stay silent.
+/// Moving mail uses a longer one: a busy server can take minutes over a batch,
+/// and hanging up on it only means asking for the same work again.
+pub fn connect_patient(acc: &Account, password: &str, silence: Duration) -> Result<MailSession> {
     let unreachable = || {
         format!("Can't reach {}:{}. Check the server address and that it is running.", acc.imap_host, acc.imap_port)
     };
     let mut tcp = open_socket(&acc.imap_host, acc.imap_port).with_context(unreachable)?;
+    tcp.set_read_timeout(Some(silence))?;
     let (wire, greeted): (Box<dyn Wire>, bool) = match acc.imap_security.as_str() {
         "tls" | "starttls" => {
             let starttls = acc.imap_security == "starttls";

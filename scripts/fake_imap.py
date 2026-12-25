@@ -33,6 +33,7 @@ for i in range(1, 6):
 NEXT = {"Trash": 1}
 LOCK = threading.Lock()
 DROPS = {"left": 2}
+BUSY = {"moves": 0}
 MOVE_DELAY = float(os.environ.get("FAKE_IMAP_MOVE_DELAY_MS", "0")) / 1000
 # FAKE_IMAP_EXTRA=6000 adds that many more messages to the inbox, for timing runs.
 for i in range(1000, 1000 + int(os.environ.get("FAKE_IMAP_EXTRA", "0"))):
@@ -126,6 +127,13 @@ class Handler(socketserver.StreamRequestHandler):
                 if user == "flaky" and DROPS["left"] == 2:
                     DROPS["left"] -= 1
                     return
+                # The user "busy" gets a taste of an overloaded server: after the
+                # first move, the next two are refused with "not now".
+                if user == "busy":
+                    BUSY["moves"] += 1
+                    if BUSY["moves"] in (2, 3):
+                        self.send(f"{tag} NO too many requests, try again later\r\n")
+                        continue
                 moving = expand(m.group(1), list(BOXES[box]))
                 # Optional: pretend each message takes a moment, like a slow bridge.
                 time.sleep(MOVE_DELAY * len(moving))

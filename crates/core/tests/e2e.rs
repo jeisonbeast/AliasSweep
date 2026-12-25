@@ -11,6 +11,8 @@ fn sync_group_and_delete() {
         eprintln!("skipped: set ALIASSWEEP_TEST_IMAP to the fake server's port");
         return;
     };
+    // The pauses a struggling server calls for are real seconds; run them 30 times faster here.
+    std::env::set_var("ALIASSWEEP_TEST_HURRY", "30");
     let path = std::env::temp_dir().join(format!("aliassweep-e2e-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let mut conn = db::open(&path).unwrap();
@@ -96,9 +98,25 @@ fn sync_group_and_delete() {
     assert!(left.iter().all(|m| m.date >= 1796122200 + 5 * 60), "the five newest are :55 to :59");
 
     // Delete one alias's mail: gone locally, moved to Trash on the server.
+    // The server plays overloaded here (user "busy"): after the first batch it
+    // refuses the next two with "try again later". The app pauses, says so,
+    // and finishes the job instead of failing or hanging.
+    acc.username = "busy".into();
+    db::save_account(&conn, &acc).unwrap();
+    let said = std::sync::Mutex::new(Vec::<String>::new());
+    let note = |p: aliassweep_core::model::Progress| {
+        if p.phase == "delete-wait" {
+            said.lock().unwrap().push(p.folder);
+        }
+    };
     let target = Target { domain: Some("netflix.com".into()), alias: Some("netflix0@alias.test".into()) };
-    let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3).unwrap();
+    let started = std::time::Instant::now();
+    let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &note, &aliassweep_core::never, 3).unwrap();
     assert_eq!(moved, 18);
+    assert!(started.elapsed().as_millis() >= 1400, "it paused twice, longer the second time");
+    assert!(said.lock().unwrap().iter().any(|n| n.contains("busy")), "{:?}", said.lock().unwrap());
+    acc.username = "me".into();
+    db::save_account(&conn, &acc).unwrap();
     let after = sync::sync_account(&mut conn, &acc, "pw", &|_| {}, &aliassweep_core::never).unwrap();
     assert_eq!((after.added, after.removed), (0, 0));
     assert_eq!(db::stats(&conn, None).unwrap().messages, 32);
@@ -140,8 +158,8 @@ fn sync_group_and_delete() {
     };
     let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &note, &aliassweep_core::never, 3).unwrap();
     assert_eq!((moved, db::stats(&conn, None).unwrap().messages), (13, 0));
-    // While it was signing in again, the status line said so.
-    assert!(said.lock().unwrap().iter().any(|n| n.contains("Signing in again")), "{:?}", said.lock().unwrap());
+    // While it waited to try again, the status line said so.
+    assert!(said.lock().unwrap().iter().any(|n| n.contains("busy")), "{:?}", said.lock().unwrap());
     assert_eq!(sync::sync_account(&mut conn, &acc, "pw", &|_| {}, &aliassweep_core::never).unwrap().added, 0);
 
     // A task told to stop gives up before doing more work.
