@@ -972,11 +972,20 @@ export function SettingsDialog({ settings, version, onClose, onChange, onReset, 
             </select>
           </label>
           <p className="hint">
-            More connections move mail sooner when the server can work on them in parallel. Proton Mail Bridge sets
-            no limit for this app; Gmail allows 15 per account, shared with your other mail apps. More is not
-            always faster: after a lot of moves Proton tells Bridge to slow down, and then fewer connections get
-            further. The app eases off by itself when the server struggles; if the status keeps saying the server
-            is busy, choose a lower number.
+            More connections move mail sooner when the server can work on them in parallel. Gmail allows 15 per
+            account, shared with your other mail apps. Proton Mail Bridge handles one move at a time however many
+            connections ask, so with Bridge the app never uses more than two.
+          </p>
+          <label className="checkline">
+            <input type="checkbox" checked={settings.restart_bridge === "1"}
+              onChange={(e) => onChange("restart_bridge", e.target.checked ? "1" : "0")} />
+            Restart Proton Mail Bridge when it stops answering
+          </label>
+          <p className="hint">
+            After a very large number of moves Bridge can lock up and answer nothing until it is started again.
+            With this on, AliasSweep waits four minutes, then quits Bridge, opens it again and carries on with the
+            move. With it off, the status line asks you to restart Bridge, and the move carries on by itself once
+            you have.
           </p>
         </section>
 

@@ -89,10 +89,10 @@ fn sync_group_and_delete() {
     let spare = DeleteOptions { spare_kept: true, ..Default::default() };
     let p = actions::preview(&conn, None, &both, &spare).unwrap();
     assert_eq!((p.selected, p.total, p.spared), (45, 65, 20));
-    assert_eq!(actions::delete(&mut conn, None, &acme, &[], &spare, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3).unwrap(), 0);
+    assert_eq!(actions::delete(&mut conn, None, &acme, &[], &spare, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3, None).unwrap(), 0);
     db::set_mark(&conn, &["acme.co.uk".into()], None).unwrap();
     // Keep the newest five: fifteen go, and the five left are the latest ones.
-    assert_eq!(actions::delete(&mut conn, None, &acme, &[], &keep5, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3).unwrap(), 15);
+    assert_eq!(actions::delete(&mut conn, None, &acme, &[], &keep5, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3, None).unwrap(), 15);
     let left = db::list_messages(&conn, None, Some("acme.co.uk"), None, 50, true).unwrap();
     assert_eq!(left.len(), 5);
     assert!(left.iter().all(|m| m.date >= 1796122200 + 5 * 60), "the five newest are :55 to :59");
@@ -111,7 +111,7 @@ fn sync_group_and_delete() {
     };
     let target = Target { domain: Some("netflix.com".into()), alias: Some("netflix0@alias.test".into()) };
     let started = std::time::Instant::now();
-    let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &note, &aliassweep_core::never, 3).unwrap();
+    let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &note, &aliassweep_core::never, 3, None).unwrap();
     assert_eq!(moved, 18);
     assert!(started.elapsed().as_millis() >= 1400, "it paused twice, longer the second time");
     assert!(said.lock().unwrap().iter().any(|n| n.contains("busy")), "{:?}", said.lock().unwrap());
@@ -124,15 +124,15 @@ fn sync_group_and_delete() {
 
     // Delete a whole service.
     let target = Target { domain: Some("acme.co.uk".into()), alias: None };
-    assert_eq!(actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3).unwrap(), 5);
+    assert_eq!(actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3, None).unwrap(), 5);
     assert_eq!(db::list_services(&conn, None, "").unwrap().len(), 1);
 
     // An alias-wide target clears what is left on that alias, whatever the service.
     let target = Target { domain: None, alias: Some("netflix1@alias.test".into()) };
-    assert_eq!(actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3).unwrap(), 14);
+    assert_eq!(actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3, None).unwrap(), 14);
     // A target that names nothing is refused instead of matching everything.
     let nothing = Target { domain: None, alias: None };
-    assert!(actions::delete(&mut conn, None, &[nothing], &[], &all, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3).is_err());
+    assert!(actions::delete(&mut conn, None, &[nothing], &[], &all, &|_| Ok("pw".into()), &|_| {}, &aliassweep_core::never, 3, None).is_err());
     assert_eq!(db::stats(&conn, None).unwrap().messages, 13);
     // Every email moved to Trash is counted: 15 + 18 + 5 + 14.
     assert_eq!(db::activity(&conn).unwrap().trashed, 52);
@@ -156,7 +156,7 @@ fn sync_group_and_delete() {
             said.lock().unwrap().push(p.folder);
         }
     };
-    let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &note, &aliassweep_core::never, 3).unwrap();
+    let moved = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &note, &aliassweep_core::never, 3, None).unwrap();
     assert_eq!((moved, db::stats(&conn, None).unwrap().messages), (13, 0));
     // While it waited to try again, the status line said so.
     assert!(said.lock().unwrap().iter().any(|n| n.contains("busy")), "{:?}", said.lock().unwrap());
@@ -167,7 +167,7 @@ fn sync_group_and_delete() {
     let stopped = sync::sync_account(&mut conn, &acc, "pw", &|_| {}, &|| true).unwrap_err();
     assert!(aliassweep_core::was_stopped(&stopped));
     let target = Target { domain: None, alias: Some("netflix2@alias.test".into()) };
-    let stopped = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &|_| {}, &|| true, 3);
+    let stopped = actions::delete(&mut conn, None, &[target], &[], &all, &|_| Ok("pw".into()), &|_| {}, &|| true, 3, None);
     assert!(stopped.is_ok() || aliassweep_core::was_stopped(&stopped.unwrap_err()));
     let _ = std::fs::remove_file(&path);
 }

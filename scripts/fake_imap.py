@@ -34,6 +34,7 @@ NEXT = {"Trash": 1}
 LOCK = threading.Lock()
 DROPS = {"left": 2}
 BUSY = {"moves": 0}
+WEDGE = {"stuck": False, "armed": True}
 MOVE_DELAY = float(os.environ.get("FAKE_IMAP_MOVE_DELAY_MS", "0")) / 1000
 # FAKE_IMAP_EXTRA=6000 adds that many more messages to the inbox, for timing runs.
 for i in range(1000, 1000 + int(os.environ.get("FAKE_IMAP_EXTRA", "0"))):
@@ -73,6 +74,26 @@ class Handler(socketserver.StreamRequestHandler):
                 continue
             tag, _, rest = line.partition(" ")
             cmd = rest.upper()
+            # A test "restarts" the server with this, the way a person restarts a stuck Bridge.
+            if cmd.startswith("XREVIVE"):
+                WEDGE["stuck"] = False
+                self.send(f"{tag} OK revived\r\n")
+                continue
+            if cmd.startswith("XARM"):
+                WEDGE["armed"] = True
+                self.send(f"{tag} OK armed\r\n")
+                continue
+            # The user "wedge" meets a server that locks up on its next move
+            # (once each time a test arms it) and then answers nobody, on any
+            # connection, until it is restarted.
+            if user == "wedge" and cmd.startswith("UID MOVE"):
+                if WEDGE["armed"]:
+                    WEDGE["armed"] = False
+                    WEDGE["stuck"] = True
+            if WEDGE["stuck"] and (user == "wedge" or "LOGIN WEDGE" in cmd or 'LOGIN "WEDGE"' in cmd):
+                while WEDGE["stuck"]:
+                    time.sleep(0.1)
+                return  # a restart drops every connection
             if cmd.startswith("STARTTLS") and TLS:
                 self.send(f"{tag} OK begin TLS\r\n")
                 self.secure()

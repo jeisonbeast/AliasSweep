@@ -7,6 +7,7 @@ use crate::{db, stop_if, Cancel};
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -108,7 +109,19 @@ const SLOW_BATCH: Duration = Duration::from_secs(30);
 const FIRST_PAUSE: Duration = Duration::from_secs(15);
 const LONGEST_PAUSE: Duration = Duration::from_secs(120);
 /// How long a connection waits for the answer to one batch before treating it as lost.
-const PATIENCE: Duration = Duration::from_secs(240);
+const PATIENCE: Duration = Duration::from_secs(300);
+/// With no answer at all for this long (pauses not counted), the server is
+/// treated as stuck rather than slow: every connection is dropped and opened
+/// afresh, and Proton Mail Bridge is started again if the user allowed that.
+const STUCK: Duration = Duration::from_secs(240);
+/// While the server can't be reached at all (Bridge starting up, say), look again this often.
+const KNOCK: Duration = Duration::from_secs(10);
+/// How many times one job may start Bridge again.
+const REVIVALS: u32 = 3;
+/// Bridge keeps its whole mail store locked while it passes one move on to
+/// Proton, so its connections take turns however many there are. More of them
+/// only queue up behind each other; two is plenty.
+const LOCAL_WORKERS: usize = 2;
 
 /// Tests run the same pacing a great deal faster.
 fn paced(d: Duration) -> Duration {
@@ -195,6 +208,22 @@ impl Pace {
         }
     }
 
+    /// Everyone waits this long, without counting it as the server struggling.
+    fn hold(&self, d: Duration) {
+        if let Ok(mut at) = self.resume_at.lock() {
+            let until = Instant::now() + d;
+            if until > *at {
+                *at = until;
+            }
+        }
+    }
+
+    /// Start over gently after the connections were dropped: one connection, small steps.
+    fn start_over(&self) {
+        self.allowed.store(1, Ordering::Relaxed);
+        self.quick_in_a_row.store(0, Ordering::Relaxed);
+    }
+
     /// Time left of the current pause, if one is on.
     fn pausing(&self) -> Option<Duration> {
         let at = *self.resume_at.lock().ok()?;
@@ -234,6 +263,19 @@ struct Job<'a> {
     index: usize,
     report: mpsc::Sender<Report>,
     cancel: Cancel<'a>,
+    /// A handle on each open connection, so the owning thread can hang up on a server that went silent.
+    lines: &'a Mutex<Vec<Option<TcpStream>>>,
+}
+
+/// Hangs up every open connection. Whoever was waiting on one finds out at once.
+fn hang_up(lines: &Mutex<Vec<Option<TcpStream>>>) {
+    if let Ok(mut lines) = lines.lock() {
+        for line in lines.iter_mut() {
+            if let Some(tcp) = line.take() {
+                let _ = tcp.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
 }
 
 /// One connection working through the shared list until it is empty: take a
@@ -242,12 +284,17 @@ struct Job<'a> {
 /// starts gently, and first asks the server which messages of its batch are
 /// still there, because the failed attempt's move may have gone through even
 /// though its answer never arrived.
-fn session(job: &Job, progressed: &mut bool, after_trouble: bool) -> Result<()> {
+fn session(job: &Job, progressed: &mut bool, connected: &mut bool, after_trouble: bool) -> Result<()> {
     job.pace.wait_turn(job.index, job.list, job.cancel)?;
     if job.list.lock().map(|l| l.is_empty()).unwrap_or(true) {
         return Ok(());
     }
-    let mut s: MailSession = imap_client::connect_patient(job.acc, job.password, paced(PATIENCE))?;
+    let mut s: MailSession = imap_client::connect_held(job.acc, job.password, paced(PATIENCE), &|tcp| {
+        if let Ok(mut lines) = job.lines.lock() {
+            lines[job.index] = Some(tcp);
+        }
+    })?;
+    *connected = true;
     let caps = s.capabilities()?;
     let can_move = caps.has_str("MOVE");
     let uidplus = caps.has_str("UIDPLUS");
@@ -335,20 +382,30 @@ fn session(job: &Job, progressed: &mut bool, after_trouble: bool) -> Result<()> 
 fn worker(job: Job) {
     let mut failures = 0;
     loop {
-        let mut progressed = false;
-        let Err(e) = session(&job, &mut progressed, failures > 0) else { return };
+        let (mut progressed, mut connected) = (false, false);
+        let Err(e) = session(&job, &mut progressed, &mut connected, failures > 0) else { return };
         if progressed {
             failures = 0;
         }
         failures += 1;
-        // A "no" before anything has moved at all is a real refusal (no Trash folder, say), not a busy server.
-        let busy = connection_trouble(&e) || (refused(&e) && job.pace.any_moved.load(Ordering::Relaxed));
-        if !busy || failures > RETRIES || (job.cancel)() || crate::was_stopped(&e) {
+        // A lost or silent connection is always worth another go; how long that
+        // may go on is decided by the thread watching the whole job. A "no" is
+        // retried a few times, and only once mail has moved: before that it is
+        // a real refusal (wrong password, no Trash folder), not a busy server.
+        let lost = connection_trouble(&e);
+        let busy = lost || (refused(&e) && failures <= RETRIES && job.pace.any_moved.load(Ordering::Relaxed));
+        if !busy || (job.cancel)() || crate::was_stopped(&e) {
             let _ = job.report.send(Report::Failed(e));
             return;
         }
-        job.pace.ease_off();
-        let _ = job.report.send(Report::Note("Mail server is busy".into()));
+        if lost && !connected {
+            // Nobody home: the server is down or starting up. Knock again shortly.
+            job.pace.hold(paced(KNOCK));
+            let _ = job.report.send(Report::Note("Waiting for the mail server".into()));
+        } else {
+            job.pace.ease_off();
+            let _ = job.report.send(Report::Note("Mail server is busy".into()));
+        }
     }
 }
 
@@ -381,6 +438,7 @@ pub fn delete(
     progress: &dyn Fn(Progress),
     cancel: Cancel,
     connections: usize,
+    revive: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<u64> {
     let mut rows = Vec::new();
     for t in targets {
@@ -427,7 +485,10 @@ pub fn delete(
         let password = password_for(acc.id)?;
         let mut items: Vec<(String, u32)> = local.keys().cloned().collect();
         items.sort();
-        let workers = connections.clamp(1, MAX_WORKERS).min(items.len().div_ceil(FIRST_BATCH)).max(1);
+        let on_this_computer = crate::bridge::is_local(&acc.imap_host);
+        let most = if on_this_computer { LOCAL_WORKERS } else { MAX_WORKERS };
+        let workers = connections.clamp(1, most).min(items.len().div_ceil(FIRST_BATCH)).max(1);
+        let lines: Mutex<Vec<Option<TcpStream>>> = Mutex::new((0..workers).map(|_| None).collect());
         let list = Mutex::new(VecDeque::from(items));
         let (tx, rx) = mpsc::channel::<Report>();
         let mut failure: Option<anyhow::Error> = None;
@@ -447,12 +508,18 @@ pub fn delete(
                     index,
                     report: tx.clone(),
                     cancel: &stop,
+                    lines: &lines,
                 };
                 scope.spawn(move || worker(job));
             }
             drop(tx);
             // This thread owns the database and the progress line; the workers only talk to the mail server.
             let mut last_move = Instant::now();
+            // When the server last showed a sign of life, or was last given a fresh start.
+            let mut last_sign = Instant::now();
+            let mut stuck: Option<String> = None;
+            let mut revived = 0;
+            let mut hung_up_to_stop = false;
             loop {
                 let report = match rx.recv_timeout(Duration::from_secs(2)) {
                     Ok(report) => report,
@@ -461,18 +528,52 @@ pub fn delete(
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         // Nothing has come back for a while. Say so, so a slow server doesn't look like a frozen app.
                         let quiet = last_move.elapsed();
+                        // Asked to stop: don't sit out an answer that may never come.
+                        if cancel() && !hung_up_to_stop {
+                            hung_up_to_stop = true;
+                            hang_up(&lines);
+                        }
+                        if pace.pausing().is_some() {
+                            last_sign = Instant::now();
+                        }
+                        if !stop() && quiet < paced(STALLED) && last_sign.elapsed() >= paced(STUCK) {
+                            // Not slow, stuck. Waiting longer on the same connections gets
+                            // nowhere: drop them all and start again gently.
+                            hang_up(&lines);
+                            pace.start_over();
+                            pace.hold(paced(KNOCK));
+                            last_sign = Instant::now();
+                            let mut said = if on_this_computer {
+                                "Bridge stopped answering. Restart Bridge and this carries on".to_string()
+                            } else {
+                                "Server stopped answering, connecting again".to_string()
+                            };
+                            if let (true, Some(revive)) = (on_this_computer && revived < REVIVALS, revive) {
+                                let note = "Bridge stopped answering, restarting it".to_string();
+                                progress(Progress { account_id: acc.id, phase: "delete-wait".into(), folder: note, done, total });
+                                if revive().is_ok() {
+                                    revived += 1;
+                                    said = "Bridge restarted, waiting for it".to_string();
+                                }
+                                last_sign = Instant::now();
+                            }
+                            stuck = Some(said);
+                        }
                         if quiet >= paced(STALLED) && !gave_up.swap(true, Ordering::Relaxed) {
+                            hang_up(&lines);
                             failure = Some(anyhow!(
-                                "The mail server moved nothing for {} minutes, even after pausing and trying again, so \
-                                 this stopped. The rest is still where it was. Proton Mail Bridge does this when Proton \
-                                 has told it to slow down after a lot of changes: leave it for a while (an hour is \
-                                 safe), then run this again, with fewer connections in Settings.",
+                                "The mail server moved nothing for {} minutes, even after pausing, connecting again \
+                                 and trying again, so this stopped. The rest is still where it was. If this is Proton \
+                                 Mail Bridge, quit it, open it again and run this once more; AliasSweep can do the \
+                                 restart for you if you switch that on in Settings.",
                                 STALLED.as_secs() / 60
                             ));
                         }
                         // Say what is going on, so a struggling server doesn't look like a frozen app.
                         let note = if gave_up.load(Ordering::Relaxed) {
                             Some("Server not answering, stopping".to_string())
+                        } else if let Some(said) = &stuck {
+                            Some(said.clone())
                         } else if let Some(left) = pace.pausing() {
                             Some(format!("Server busy, retrying in {} s", left.as_secs() + 1))
                         } else if quiet >= QUIET {
@@ -500,6 +601,8 @@ pub fn delete(
                         dbtx.commit()?;
                         done += count;
                         last_move = Instant::now();
+                        last_sign = last_move;
+                        stuck = None;
                         progress(Progress { account_id: acc.id, phase: "delete".into(), folder, done, total });
                     }
                     Report::Note(note) => {
@@ -517,6 +620,8 @@ pub fn delete(
         })?;
         // One connection giving up doesn't matter if the others finished the job.
         if !local.is_empty() {
+            // Asked to stop: say that, not whatever the hung-up connections complained about.
+            stop_if(cancel)?;
             return Err(failure.unwrap_or_else(|| anyhow!("Some mail could not be moved to Trash. Try again.")));
         }
     }

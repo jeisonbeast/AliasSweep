@@ -3,6 +3,7 @@
 //! keys are handed in by the caller.
 
 pub mod actions;
+pub mod bridge;
 pub mod db;
 pub mod export;
 pub mod hibp;

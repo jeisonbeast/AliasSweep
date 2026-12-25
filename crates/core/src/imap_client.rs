@@ -87,11 +87,22 @@ pub fn connect(acc: &Account, password: &str) -> Result<MailSession> {
 /// Moving mail uses a longer one: a busy server can take minutes over a batch,
 /// and hanging up on it only means asking for the same work again.
 pub fn connect_patient(acc: &Account, password: &str, silence: Duration) -> Result<MailSession> {
+    connect_held(acc, password, silence, &|_| {})
+}
+
+/// Like `connect_patient`, and hands the caller a second handle on the
+/// connection as soon as it is open. Shutting that handle down from another
+/// thread ends a wait at once, which is how a stop or a stuck server is
+/// handled without sitting out the whole time limit.
+pub fn connect_held(acc: &Account, password: &str, silence: Duration, opened: &dyn Fn(TcpStream)) -> Result<MailSession> {
     let unreachable = || {
         format!("Can't reach {}:{}. Check the server address and that it is running.", acc.imap_host, acc.imap_port)
     };
     let mut tcp = open_socket(&acc.imap_host, acc.imap_port).with_context(unreachable)?;
     tcp.set_read_timeout(Some(silence))?;
+    if let Ok(handle) = tcp.try_clone() {
+        opened(handle);
+    }
     let (wire, greeted): (Box<dyn Wire>, bool) = match acc.imap_security.as_str() {
         "tls" | "starttls" => {
             let starttls = acc.imap_security == "starttls";
@@ -111,7 +122,7 @@ pub fn connect_patient(acc: &Account, password: &str, silence: Duration) -> Resu
     }
     client
         .login(&acc.username, password)
-        .map_err(|e| anyhow!("Sign-in was refused for {}: {}", acc.username, e.0))
+        .map_err(|e| anyhow!(e.0).context(format!("Sign-in was refused for {}", acc.username)))
 }
 
 /// Turns a list of UIDs into compact IMAP sets ("1:4,9,12:15"), at most

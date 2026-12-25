@@ -19,8 +19,9 @@ jobs:
       - name: Core tests (unit + end-to-end against the fake IMAP server)
         run: |
           python3 scripts/fake_imap.py 11143 &
+          python3 scripts/fake_imap.py 11147 &
           sleep 1
-          ALIASSWEEP_TEST_IMAP=11143 cargo test -p aliassweep-core
+          ALIASSWEEP_TEST_IMAP=11143 ALIASSWEEP_TEST_IMAP_STUCK=11147 cargo test -p aliassweep-core
       - name: Commands match between the shell and the interface
         run: python3 scripts/check_commands.py
       - name: This version has release notes

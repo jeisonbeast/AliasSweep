@@ -3,6 +3,28 @@
 Each version's notes are also shown on its release page and inside the app
 when an update is offered.
 
+## 0.8.0-beta.6
+
+For moves to Trash that stop dead on Proton Mail Bridge and only carry on
+after Bridge is restarted.
+
+- New switch in Settings, off until you turn it on: "Restart Proton Mail
+  Bridge when it stops answering". After four minutes of silence the app quits
+  Bridge, opens it again, waits for it and carries on with the move. It does
+  this at most three times per move, and only for a mail server on this
+  computer.
+- With the switch off, the status line says "Bridge stopped answering. Restart
+  Bridge and this carries on". Restart Bridge and the move continues by
+  itself. There is no need to close AliasSweep or start the move again.
+- A silent server is now told apart from a slow one after four minutes instead
+  of twenty: the app drops its connections and opens fresh ones.
+- Stop works at once, even while the server is silent. Before, it could wait
+  minutes for an answer that was never coming.
+- With Bridge the app uses two connections at most. Bridge handles one move at
+  a time however many connections ask, so more of them only queued up.
+- While the mail server is starting up, the move waits and knocks every ten
+  seconds instead of counting that as a failure.
+
 ## 0.8.0-beta.5
 
 Moving mail to Trash when the mail server is overloaded. Proton Mail Bridge

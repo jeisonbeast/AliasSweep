@@ -162,7 +162,8 @@ Tests:
 
 ```sh
 python3 scripts/fake_imap.py 11143 &
-ALIASSWEEP_TEST_IMAP=11143 cargo test -p aliassweep-core
+python3 scripts/fake_imap.py 11147 &
+ALIASSWEEP_TEST_IMAP=11143 ALIASSWEEP_TEST_IMAP_STUCK=11147 cargo test -p aliassweep-core
 ```
 
 ### Releasing a version

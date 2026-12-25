@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use aliassweep_core::model::*;
-use aliassweep_core::{actions, db, export, hibp, leaks, reader, simplelogin, sync, unsubscribe as unsub};
+use aliassweep_core::{actions, bridge, db, export, hibp, leaks, reader, simplelogin, sync, unsubscribe as unsub};
 use std::path::PathBuf;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -284,6 +284,9 @@ async fn delete_mail(
         let connections = db::get_setting(&conn, "move_connections")?
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(actions::DEFAULT_WORKERS);
+        // Starting Proton Mail Bridge again when it gets stuck is something the user switches on.
+        let restart_bridge = db::get_setting(&conn, "restart_bridge")?.as_deref() == Some("1");
+        let restart: &(dyn Fn() -> aliassweep_core::Result<()> + Sync) = &bridge::restart;
         actions::delete(
             &mut conn,
             account_id,
@@ -296,6 +299,7 @@ async fn delete_mail(
             },
             &stop,
             connections,
+            restart_bridge.then_some(restart),
         )
     })
     .await
@@ -684,7 +688,7 @@ async fn install_update(app: AppHandle) -> CmdResult<()> {
 
 // ---------- settings ----------
 
-const SETTING_KEYS: [&str; 4] = ["update_channel", "auto_scan", "hide_stats", "move_connections"];
+const SETTING_KEYS: [&str; 5] = ["update_channel", "auto_scan", "hide_stats", "move_connections", "restart_bridge"];
 
 #[tauri::command]
 async fn get_settings(state: State<'_, AppState>) -> CmdResult<std::collections::HashMap<String, String>> {
